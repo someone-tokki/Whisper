@@ -10,11 +10,11 @@ enum AppTab: CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .library:
-            "资料库"
+            L10n.string("资料库")
         case .playlist:
-            "播放列表"
+            L10n.string("播放列表")
         case .settings:
-            "设置"
+            L10n.string("设置")
         }
     }
 

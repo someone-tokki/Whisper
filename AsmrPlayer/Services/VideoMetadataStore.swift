@@ -3,9 +3,14 @@ import CryptoKit
 import Foundation
 import UIKit
 
-struct VideoMetadata: Equatable {
+struct VideoMetadata: Equatable, Sendable {
     var duration: TimeInterval?
     var thumbnailURL: URL?
+}
+
+private struct GeneratedVideoMetadata: Sendable {
+    let metadata: VideoMetadata
+    let thumbnailData: Data?
 }
 
 @MainActor
@@ -30,18 +35,25 @@ final class VideoMetadataStore: ObservableObject {
     func loadIfNeeded(for url: URL) {
         guard MediaLibrary.isVideo(url), cache[url] == nil, !loading.contains(url) else { return }
         loading.insert(url)
+        let thumbnailDirectory = self.thumbnailDirectory
         Task {
-            let metadata = await generateMetadata(for: url)
-            await MainActor.run {
-                self.cache[url] = metadata
-                self.loading.remove(url)
+            let generated = await Task.detached(priority: .utility) {
+                await Self.generateMetadata(for: url, thumbnailDirectory: thumbnailDirectory)
+            }.value
+
+            if let thumbnailURL = generated.metadata.thumbnailURL,
+               let thumbnailData = generated.thumbnailData,
+               let image = UIImage(data: thumbnailData) {
+                imageCache.setObject(image, forKey: thumbnailURL as NSURL)
             }
+            cache[url] = generated.metadata
+            loading.remove(url)
         }
     }
 
     func remove(for url: URL) {
         cache.removeValue(forKey: url)
-        let thumb = thumbnailURL(for: url)
+        let thumb = Self.thumbnailURL(for: url, directory: thumbnailDirectory)
         imageCache.removeObject(forKey: thumb as NSURL)
         try? fileManager.removeItem(at: thumb)
     }
@@ -56,20 +68,34 @@ final class VideoMetadataStore: ObservableObject {
         return image
     }
 
-    private func generateMetadata(for url: URL) async -> VideoMetadata {
+    private static func generateMetadata(
+        for url: URL,
+        thumbnailDirectory: URL
+    ) async -> GeneratedVideoMetadata {
         let asset = AVURLAsset(url: url)
         let duration = try? await asset.load(.duration).seconds
-        let thumbnailURL = await generateThumbnail(for: asset, sourceURL: url)
-        return VideoMetadata(
-            duration: duration?.isFinite == true ? duration : nil,
-            thumbnailURL: thumbnailURL
+        let thumbnail = generateThumbnail(
+            for: asset,
+            sourceURL: url,
+            thumbnailDirectory: thumbnailDirectory
+        )
+        return GeneratedVideoMetadata(
+            metadata: VideoMetadata(
+                duration: duration?.isFinite == true ? duration : nil,
+                thumbnailURL: thumbnail.url
+            ),
+            thumbnailData: thumbnail.data
         )
     }
 
-    private func generateThumbnail(for asset: AVURLAsset, sourceURL: URL) async -> URL? {
-        let destination = thumbnailURL(for: sourceURL)
-        if fileManager.fileExists(atPath: destination.path) {
-            return destination
+    private static func generateThumbnail(
+        for asset: AVURLAsset,
+        sourceURL: URL,
+        thumbnailDirectory: URL
+    ) -> (url: URL?, data: Data?) {
+        let destination = thumbnailURL(for: sourceURL, directory: thumbnailDirectory)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            return (destination, try? Data(contentsOf: destination))
         }
 
         let generator = AVAssetImageGenerator(asset: asset)
@@ -79,20 +105,19 @@ final class VideoMetadataStore: ObservableObject {
         do {
             let image = try generator.copyCGImage(at: CMTime(seconds: 0.4, preferredTimescale: 600), actualTime: nil)
             let uiImage = UIImage(cgImage: image)
-            guard let data = uiImage.jpegData(compressionQuality: 0.74) else { return nil }
+            guard let data = uiImage.jpegData(compressionQuality: 0.74) else { return (nil, nil) }
             try AppStorageLocation.ensureDirectory(thumbnailDirectory)
             try data.write(to: destination, options: .atomic)
-            imageCache.setObject(uiImage, forKey: destination as NSURL)
-            return destination
+            return (destination, data)
         } catch {
-            return nil
+            return (nil, nil)
         }
     }
 
-    private func thumbnailURL(for url: URL) -> URL {
+    private static func thumbnailURL(for url: URL, directory: URL) -> URL {
         let digest = SHA256.hash(data: Data(url.standardizedFileURL.path.utf8))
             .map { String(format: "%02x", $0) }
             .joined()
-        return thumbnailDirectory.appendingPathComponent("\(digest).jpg")
+        return directory.appendingPathComponent("\(digest).jpg")
     }
 }

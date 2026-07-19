@@ -11,8 +11,8 @@ struct MiniPlayerView: View {
     let expand: () -> Void
 
     var body: some View {
-        Button(action: expand) {
-            VStack(spacing: 0) {
+        HStack(spacing: style == .wide ? 12 : 8) {
+            Button(action: expand) {
                 HStack(spacing: style == .wide ? 12 : 8) {
                     artwork
 
@@ -30,53 +30,82 @@ struct MiniPlayerView: View {
                                 .transition(.opacity.combined(with: .offset(y: 3)))
                         }
                     }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.format("当前播放：%@", player.state.title))
 
-                    Spacer(minLength: style == .wide ? 8 : 2)
-
-                    Button {
-                        player.togglePlay()
-                    } label: {
+            Button {
+                player.togglePlay()
+            } label: {
+                ZStack {
+                    if player.state.playbackPhase == .buffering {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
                         Image(systemName: player.state.isPlaying ? "pause.fill" : "play.fill")
                             .font(style == .wide ? .title3 : .headline)
-                            .frame(width: style == .wide ? 34 : 28, height: style == .wide ? 34 : 28)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(player.state.sourceURL == nil)
-
-                    if style == .wide {
-                        Button {
-                            player.skipForward()
-                        } label: {
-                            Image(systemName: "goforward")
-                                .font(.title3)
-                                .frame(width: 34, height: 34)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(player.state.sourceURL == nil)
-                        .transition(.opacity.combined(with: .scale(scale: 0.9)))
                     }
                 }
-                .padding(.horizontal, style == .wide ? 12 : 10)
-                .padding(.vertical, style == .wide ? 9 : 8)
+                .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+            .disabled(player.state.sourceURL == nil)
+            .accessibilityLabel(player.state.playbackPhase == .buffering ? "正在缓冲，点按暂停" : (player.state.isPlaying ? "暂停" : "播放"))
 
-                GeometryReader { proxy in
+            if style == .wide {
+                Button {
+                    player.skipForward()
+                } label: {
+                    Image(systemName: "goforward")
+                        .font(.title3)
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .disabled(player.state.sourceURL == nil)
+                .accessibilityLabel("快进")
+                .transition(.opacity.combined(with: .scale(scale: 0.9)))
+            }
+        }
+        .padding(.horizontal, style == .wide ? 12 : 10)
+        .padding(.vertical, style == .wide ? 5 : 4)
+        .frame(height: 62)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(alignment: .bottom) {
+            progressTrack
+                .padding(.horizontal, style == .wide ? 18 : 14)
+                .padding(.bottom, 4)
+        }
+        .clipShape(Capsule())
+        .shadow(color: .black.opacity(0.12), radius: 18, y: 8)
+        .animation(.interactiveSpring(response: 0.34, dampingFraction: 0.9, blendDuration: 0.08), value: style)
+        .accessibilityElement(children: .contain)
+    }
+
+    private var progressTrack: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.primary.opacity(player.state.sourceURL == nil ? 0 : 0.08))
+
+                if player.state.hasKnownDuration {
                     Capsule()
                         .fill(Color.red)
-                        .frame(width: progressWidth(totalWidth: proxy.size.width), height: 2)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(width: progressWidth(totalWidth: proxy.size.width))
+                } else if player.state.sourceURL != nil {
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                        .tint(.red)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityLabel("正在获取媒体时长")
                 }
-                .frame(height: 2)
             }
-            .frame(height: style == .wide ? 62 : 62)
-            .background {
-                Capsule()
-                    .fill(.ultraThinMaterial)
-            }
-            .shadow(color: .black.opacity(0.12), radius: 18, y: 8)
-            .animation(.interactiveSpring(response: 0.34, dampingFraction: 0.9, blendDuration: 0.08), value: style)
+            .clipShape(Capsule())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("当前播放")
+        .frame(height: 2)
+        .allowsHitTesting(false)
     }
 
     private var artwork: some View {
@@ -89,11 +118,19 @@ struct MiniPlayerView: View {
                         endPoint: .bottomTrailing
                     )
                 )
-            Image(systemName: mediaIconName)
-                .font(.headline)
-                .foregroundStyle(.white)
+            if let artwork = player.artwork {
+                Image(uiImage: artwork)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Image(systemName: mediaIconName)
+                    .font(.headline)
+                    .foregroundStyle(.white)
+            }
         }
         .frame(width: style == .wide ? 42 : 36, height: style == .wide ? 42 : 36)
+        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .contentTransition(.opacity)
     }
 
     private var mediaIconName: String {
@@ -109,7 +146,7 @@ struct MiniPlayerView: View {
     }
 
     private func progressWidth(totalWidth: CGFloat) -> CGFloat {
-        guard player.state.duration > 0 else { return 0 }
+        guard player.state.hasKnownDuration else { return 0 }
         let progress = min(max(player.state.currentTime / player.state.duration, 0), 1)
         return totalWidth * progress
     }

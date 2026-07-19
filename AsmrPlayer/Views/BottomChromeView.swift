@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct BottomChromeView: View {
     @Binding var selectedTab: AppTab
@@ -9,6 +10,7 @@ struct BottomChromeView: View {
     let expandPlayer: () -> Void
     let openSearch: () -> Void
     @Namespace private var chromeNamespace
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var chromeMode: ChromeMode {
         if !showsMiniPlayer {
@@ -79,34 +81,46 @@ struct BottomChromeView: View {
     }
 
     private var tabBar: some View {
-        HStack(spacing: 4) {
-            ForEach(AppTab.allCases) { tab in
-                Button {
-                    withAnimation(chromeAnimation) {
-                        selectedTab = tab
-                    }
-                } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: tab.iconName)
-                            .font(.title3.weight(.semibold))
-                        Text(LocalizedStringKey(tab.title))
-                            .font(.caption2.weight(.semibold))
-                    }
-                    .foregroundStyle(selectedTab == tab ? Color.red : Color.primary)
-                    .frame(width: 94, height: 58)
-                    .background {
-                        if selectedTab == tab {
-                            Capsule()
-                                .fill(Color(.tertiarySystemFill))
+        GeometryReader { proxy in
+            let usesIconsOnly = proxy.size.width < 280 || dynamicTypeSize.isAccessibilitySize
+            HStack(spacing: 4) {
+                ForEach(AppTab.allCases) { tab in
+                    Button {
+                        withAnimation(chromeAnimation) {
+                            selectedTab = tab
+                        }
+                    } label: {
+                        VStack(spacing: usesIconsOnly ? 0 : 3) {
+                            Image(systemName: tab.iconName)
+                                .font(.title3.weight(.semibold))
+                            if !usesIconsOnly {
+                                Text(LocalizedStringKey(tab.title))
+                                    .font(.caption2.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                        }
+                        .foregroundStyle(selectedTab == tab ? Color.red : Color.primary)
+                        .frame(maxWidth: .infinity, minHeight: 58)
+                        .background {
+                            if selectedTab == tab {
+                                Capsule().fill(Color(.tertiarySystemFill))
+                            }
                         }
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(LocalizedStringKey(tab.title))
+                    .accessibilityAddTraits(selectedTab == tab ? .isSelected : [])
                 }
-                .buttonStyle(.plain)
             }
+            .padding(5)
+            .background(.ultraThinMaterial, in: Capsule())
+            .shadow(color: .black.opacity(0.10), radius: 16, y: 6)
         }
-        .padding(5)
-        .background(.ultraThinMaterial, in: Capsule())
-        .shadow(color: .black.opacity(0.10), radius: 16, y: 6)
+        // GeometryReader is greedy on both axes. Pinning the height prevents it
+        // from expanding the chrome to the full screen during mode transitions.
+        .frame(minWidth: 144, maxWidth: .infinity)
+        .frame(height: BottomChromeMetrics.tabBarHeight)
+        .layoutPriority(1)
     }
 
     private var compactCurrentTab: some View {
@@ -136,7 +150,275 @@ struct BottomChromeView: View {
     }
 
     private var chromeAnimation: Animation {
-        .interactiveSpring(response: 0.42, dampingFraction: 0.88, blendDuration: 0.12)
+        .interactiveSpring(response: 0.32, dampingFraction: 0.9, blendDuration: 0.08)
+    }
+}
+
+enum BottomChromeMetrics {
+    static let tabBarHeight: CGFloat = 68
+    static let expandedContentInset: CGFloat = 178
+    static let compactContentInset: CGFloat = 112
+    static let tabsOnlyContentInset: CGFloat = 112
+    static let maximumChromeWidth: CGFloat = 760
+    static let maximumContentWidth: CGFloat = 720
+
+    static func contentInset(showsMiniPlayer: Bool, isCompact: Bool) -> CGFloat {
+        guard showsMiniPlayer else { return tabsOnlyContentInset }
+        return isCompact ? compactContentInset : expandedContentInset
+    }
+
+    /// Keeps scroll geometry stable while the chrome changes visual modes.
+    static func stableScrollContentInset(showsMiniPlayer: Bool) -> CGFloat {
+        showsMiniPlayer ? expandedContentInset : tabsOnlyContentInset
+    }
+}
+
+struct ChromePanDirectionGate {
+    static func accepts(velocity: CGPoint) -> Bool {
+        let horizontal = abs(velocity.x)
+        let vertical = abs(velocity.y)
+        return vertical >= 40 && vertical > horizontal * 1.2
+    }
+}
+
+struct ChromeScrollGeometry {
+    static func canScroll(
+        contentHeight: CGFloat,
+        viewportHeight: CGFloat,
+        insetTop: CGFloat,
+        insetBottom: CGFloat
+    ) -> Bool {
+        contentHeight + insetTop + insetBottom > viewportHeight + 1
+    }
+}
+
+enum ChromeScrollAction: Equatable {
+    case none
+    case compact
+    case expand
+}
+
+struct ChromeScrollTracker {
+    private var lastOffset: CGFloat?
+    private var accumulatedDelta: CGFloat = 0
+
+    mutating func update(offset: CGFloat, isInteractionLocked: Bool, isCompact: Bool) -> ChromeScrollAction {
+        if isInteractionLocked {
+            lastOffset = offset
+            accumulatedDelta = 0
+            return .none
+        }
+
+        guard let lastOffset else {
+            self.lastOffset = offset
+            return .none
+        }
+
+        let delta = offset - lastOffset
+        self.lastOffset = offset
+        return update(delta: delta, isInteractionLocked: false, isCompact: isCompact)
+    }
+
+    mutating func update(delta: CGFloat, isInteractionLocked: Bool, isCompact: Bool) -> ChromeScrollAction {
+        if isInteractionLocked {
+            accumulatedDelta = 0
+            return .none
+        }
+
+        guard abs(delta) >= Self.noiseThreshold else { return .none }
+        if accumulatedDelta.sign == delta.sign {
+            accumulatedDelta += delta
+        } else {
+            accumulatedDelta = delta
+        }
+
+        if !isCompact, delta <= -Self.fastCompactDelta || accumulatedDelta <= -Self.compactThreshold {
+            reset(keepLastOffset: true)
+            return .compact
+        }
+
+        if isCompact, delta >= Self.fastExpandDelta || accumulatedDelta >= Self.expandThreshold {
+            reset(keepLastOffset: true)
+            return .expand
+        }
+
+        return .none
+    }
+
+    mutating func reset(keepLastOffset: Bool = false) {
+        if !keepLastOffset {
+            lastOffset = nil
+        }
+        accumulatedDelta = 0
+    }
+
+    private static let noiseThreshold: CGFloat = 0.35
+    private static let compactThreshold: CGFloat = 18
+    private static let fastCompactDelta: CGFloat = 12
+    private static let expandThreshold: CGFloat = 24
+    private static let fastExpandDelta: CGFloat = 16
+}
+
+struct ChromeLinkedPanObserver: UIViewRepresentable {
+    let onDelta: (CGFloat) -> Void
+    let onEnded: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onDelta: onDelta, onEnded: onEnded)
+    }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        context.coordinator.hostView = view
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.onDelta = onDelta
+        context.coordinator.onEnded = onEnded
+        context.coordinator.hostView = uiView
+
+        DispatchQueue.main.async {
+            context.coordinator.installIfNeeded(from: uiView)
+        }
+    }
+
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.uninstall()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var onDelta: (CGFloat) -> Void
+        var onEnded: () -> Void
+        weak var hostView: UIView?
+        private weak var scrollView: UIScrollView?
+        private weak var observedPanGesture: UIPanGestureRecognizer?
+        private var lastContentOffsetY: CGFloat = 0
+        private var lastPanTranslationY: CGFloat = 0
+        private var isTrackingVerticalPan = false
+
+        init(onDelta: @escaping (CGFloat) -> Void, onEnded: @escaping () -> Void) {
+            self.onDelta = onDelta
+            self.onEnded = onEnded
+        }
+
+        func installIfNeeded(from view: UIView) {
+            guard let hostView,
+                  let scrollView = hostView.nearestRelatedScrollView() else {
+                return
+            }
+            guard self.scrollView !== scrollView else { return }
+            uninstall()
+
+            let panGesture = scrollView.panGestureRecognizer
+            panGesture.addTarget(self, action: #selector(handlePan(_:)))
+            self.scrollView = scrollView
+            observedPanGesture = panGesture
+        }
+
+        func uninstall() {
+            observedPanGesture?.removeTarget(self, action: #selector(handlePan(_:)))
+            observedPanGesture = nil
+            scrollView = nil
+            lastContentOffsetY = 0
+            lastPanTranslationY = 0
+            isTrackingVerticalPan = false
+        }
+
+        @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
+            switch recognizer.state {
+            case .began:
+                lastContentOffsetY = scrollView?.contentOffset.y ?? 0
+                lastPanTranslationY = recognizer.translation(in: recognizer.view).y
+                if let view = recognizer.view {
+                    isTrackingVerticalPan = ChromePanDirectionGate.accepts(
+                        velocity: recognizer.velocity(in: view)
+                    )
+                } else {
+                    isTrackingVerticalPan = false
+                }
+            case .changed:
+                guard isTrackingVerticalPan, let scrollView else { return }
+                let currentOffsetY = scrollView.contentOffset.y
+                let currentTranslationY = recognizer.translation(in: recognizer.view).y
+                defer {
+                    lastContentOffsetY = currentOffsetY
+                    lastPanTranslationY = currentTranslationY
+                }
+
+                let canScroll = ChromeScrollGeometry.canScroll(
+                    contentHeight: scrollView.contentSize.height,
+                    viewportHeight: scrollView.bounds.height,
+                    insetTop: scrollView.adjustedContentInset.top,
+                    insetBottom: scrollView.adjustedContentInset.bottom
+                )
+
+                if canScroll {
+                    // contentOffset increases while the finger moves upward.
+                    onDelta(-(currentOffsetY - lastContentOffsetY))
+                } else {
+                    // Short folders can still collapse/expand the chrome even
+                    // though their content has no vertical travel available.
+                    onDelta(currentTranslationY - lastPanTranslationY)
+                }
+            case .ended, .cancelled, .failed:
+                lastContentOffsetY = 0
+                lastPanTranslationY = 0
+                if isTrackingVerticalPan {
+                    onEnded()
+                }
+                isTrackingVerticalPan = false
+            default:
+                break
+            }
+        }
+    }
+}
+
+private extension UIView {
+    func nearestSuperview<T: UIView>(of type: T.Type) -> T? {
+        var candidate = superview
+        while let view = candidate {
+            if let matched = view as? T {
+                return matched
+            }
+            candidate = view.superview
+        }
+        return nil
+    }
+
+    /// A representable used as a scroll view background is commonly a sibling
+    /// of SwiftUI's backing UIScrollView rather than its descendant.
+    func nearestRelatedScrollView() -> UIScrollView? {
+        if let direct = nearestSuperview(of: UIScrollView.self) {
+            return direct
+        }
+
+        var ancestor = superview
+        while let candidate = ancestor {
+            if let related = candidate.firstScrollableDescendant(excluding: self) {
+                return related
+            }
+            ancestor = candidate.superview
+        }
+        return nil
+    }
+
+    func firstScrollableDescendant(excluding excludedView: UIView) -> UIScrollView? {
+        for child in subviews where child !== excludedView {
+            if let scrollView = child as? UIScrollView,
+               scrollView.isScrollEnabled,
+               !scrollView.isHidden {
+                return scrollView
+            }
+            if let nested = child.firstScrollableDescendant(excluding: excludedView) {
+                return nested
+            }
+        }
+        return nil
     }
 }
 

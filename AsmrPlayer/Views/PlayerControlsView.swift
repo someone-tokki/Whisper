@@ -2,8 +2,7 @@ import SwiftUI
 
 struct PlayerControlsView: View {
     @EnvironmentObject private var player: PlayerViewModel
-    @State private var sliderValue: Double = 0
-    @State private var isSeeking = false
+    @State private var scrubState = PlaybackScrubState()
     @State private var showMoreControls = false
 
     var body: some View {
@@ -18,52 +17,99 @@ struct PlayerControlsView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
+        .onChange(of: player.state.sourceURL) { _, _ in
+            scrubState.cancel()
+        }
+        .onChange(of: player.state.hasKnownDuration) { _, hasKnownDuration in
+            if !hasKnownDuration {
+                scrubState.cancel()
+            }
+        }
+        .onChange(of: player.state.playbackPhase) { _, _ in
+            scrubState.cancel()
+        }
+        .onDisappear {
+            scrubState.cancel()
+        }
     }
 
     private var progressControl: some View {
         VStack(spacing: 7) {
-            Slider(
-                value: Binding(
-                    get: { isSeeking ? sliderValue : player.state.currentTime },
-                    set: { value in
-                        sliderValue = value
-                        isSeeking = true
+            if player.state.hasKnownDuration {
+                Slider(
+                    value: Binding(
+                        get: { scrubState.displayTime(currentTime: player.state.currentTime) },
+                        set: { scrubState.update(to: $0) }
+                    ),
+                    in: 0...player.state.duration,
+                    onEditingChanged: { editing in
+                        if editing {
+                            if !scrubState.isSeeking {
+                                scrubState.begin(at: player.state.currentTime)
+                            }
+                        } else if let target = scrubState.finish() {
+                            player.seek(to: target)
+                        }
                     }
-                ),
-                in: 0...max(player.state.duration, 1),
-                onEditingChanged: { editing in
-                    if !editing {
-                        player.seek(to: sliderValue)
-                        isSeeking = false
-                    }
-                }
-            )
+                )
 
-            HStack {
-                Text(player.formattedTime(player.state.currentTime))
-                Spacer()
-                Text(player.formattedTime(player.state.duration))
+                HStack {
+                    Text(player.formattedTime(player.state.currentTime))
+                    Spacer()
+                    Text("-\(player.formattedTime(player.state.remainingPlaybackTime ?? 0))")
+                }
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+            } else {
+                ProgressView()
+                    .progressViewStyle(.linear)
+                    .accessibilityLabel("正在获取媒体时长")
+
+                HStack {
+                    Text(player.formattedTime(player.state.currentTime))
+                    Spacer()
+                    Text("正在获取时长")
+                }
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
             }
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
         }
     }
 
     private var transportControls: some View {
+        ViewThatFits(in: .horizontal) {
+            transportRow(includesUtilities: true)
+                .frame(minWidth: 360)
+
+            VStack(spacing: 10) {
+                transportRow(includesUtilities: false)
+                compactUtilityControls
+            }
+        }
+    }
+
+    private func transportRow(includesUtilities: Bool) -> some View {
         HStack(alignment: .center, spacing: 0) {
             HStack(spacing: 8) {
-                transportButton("pip.enter", size: 19) {
-                    player.togglePictureInPicture()
+                if includesUtilities {
+                    utilityTransportButton(
+                        "pip.enter",
+                        isEnabled: player.canStartPictureInPicture()
+                    ) {
+                        player.togglePictureInPicture()
+                    }
+                    .accessibilityLabel("画中画")
                 }
-                .accessibilityLabel("开启画中画")
 
                 transportButton("backward.end.fill", size: 18) {
                     player.playPreviousItem()
                 }
+                .accessibilityLabel("上一首曲目")
 
                 transportButton("gobackward", size: 22) {
                     player.skipBackward()
                 }
+                .accessibilityLabel("快退")
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.trailing, 4)
@@ -71,16 +117,23 @@ struct PlayerControlsView: View {
             Button {
                 player.togglePlay()
             } label: {
-                Image(systemName: player.state.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 30, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 74, height: 74)
-                    .background(Color.accentColor, in: Circle())
-                    .contentShape(Circle())
+                ZStack {
+                    if player.state.playbackPhase == .buffering {
+                        ProgressView()
+                            .tint(.white)
+                    } else {
+                        Image(systemName: player.state.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 30, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                }
+                .frame(width: 74, height: 74)
+                .background(Color.accentColor, in: Circle())
+                .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .disabled(player.state.sourceURL == nil)
-            .accessibilityLabel(player.state.isPlaying ? "暂停" : "播放")
+            .accessibilityLabel(playPauseAccessibilityLabel)
             .frame(width: 80)
             .padding(.horizontal, 2)
 
@@ -88,27 +141,49 @@ struct PlayerControlsView: View {
                 transportButton("goforward", size: 22) {
                     player.skipForward()
                 }
+                .accessibilityLabel("快进")
 
                 transportButton("forward.end.fill", size: 18) {
                     player.playNextItem()
                 }
+                .accessibilityLabel("下一首曲目")
 
-                Button {
-                    player.cyclePlaybackMode()
-                } label: {
-                    Image(systemName: player.state.playbackMode.systemImage)
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(player.state.sourceURL == nil ? Color.secondary.opacity(0.4) : Color.primary)
-                        .frame(width: 36, height: 40)
-                        .contentShape(Circle())
-                        .contentTransition(.symbolEffect(.replace))
+                if includesUtilities {
+                    utilityTransportButton(
+                        player.state.playbackMode.systemImage,
+                        isEnabled: player.state.sourceURL != nil
+                    ) {
+                        player.cyclePlaybackMode()
+                    }
+                    .accessibilityLabel(player.state.playbackMode.title)
+                    .contentTransition(.symbolEffect(.replace))
                 }
-                .buttonStyle(.plain)
-                .disabled(player.state.sourceURL == nil)
-                .accessibilityLabel(player.state.playbackMode.title)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.leading, 4)
+        }
+    }
+
+    private var compactUtilityControls: some View {
+        HStack(spacing: 12) {
+            Button {
+                player.togglePictureInPicture()
+            } label: {
+                Label("画中画", systemImage: "pip.enter")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.bordered)
+            .disabled(!player.canStartPictureInPicture())
+
+            Button {
+                player.cyclePlaybackMode()
+            } label: {
+                Label(player.state.playbackMode.title, systemImage: player.state.playbackMode.systemImage)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentTransition(.symbolEffect(.replace))
+            }
+            .buttonStyle(.bordered)
+            .disabled(player.state.sourceURL == nil)
         }
     }
 
@@ -138,7 +213,7 @@ struct PlayerControlsView: View {
                 Image(systemName: "ellipsis")
                     .font(.headline.weight(.semibold))
                     .foregroundStyle(.primary)
-                    .frame(width: 34, height: 34)
+                    .frame(width: 44, height: 44)
                     .background(Color(.tertiarySystemFill), in: Circle())
                     .contentShape(Circle())
             }
@@ -147,16 +222,36 @@ struct PlayerControlsView: View {
         }
     }
 
+    private var playPauseAccessibilityLabel: String {
+        player.state.playbackPhase == .buffering ? "正在缓冲，点按暂停" : (player.state.isPlaying ? "暂停" : "播放")
+    }
+
     private func transportButton(_ systemName: String, size: CGFloat, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
                 .font(.system(size: size, weight: .medium))
                 .foregroundStyle(player.state.sourceURL == nil ? Color.secondary.opacity(0.4) : Color.primary)
-                .frame(width: 42, height: 46)
+                .frame(width: 44, height: 46)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .disabled(player.state.sourceURL == nil)
+    }
+
+    private func utilityTransportButton(
+        _ systemName: String,
+        isEnabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(isEnabled ? Color.primary : Color.secondary.opacity(0.4))
+                .frame(width: 44, height: 46)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
     }
 }
 
@@ -195,6 +290,8 @@ struct PlayerMoreControlsView: View {
                 .padding(.horizontal, 20)
                 .padding(.top, 16)
                 .padding(.bottom, 28)
+                .frame(maxWidth: BottomChromeMetrics.maximumContentWidth)
+                .frame(maxWidth: .infinity)
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("播放选项")
@@ -279,26 +376,16 @@ struct PlayerMoreControlsView: View {
                         Image(systemName: "arrow.counterclockwise")
                             .font(.callout.weight(.semibold))
                             .foregroundStyle(.primary)
-                            .frame(width: 32, height: 32)
+                            .frame(width: 44, height: 44)
                             .background(Color(.tertiarySystemFill), in: Circle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("重置字幕偏移")
                 }
 
-                HStack(spacing: 14) {
-                    offsetButton(systemName: "minus") {
-                        player.nudgeSubtitle(-0.1)
-                    }
-
-                    Text(String(format: "%+.1fs", player.state.subtitleOffset))
-                        .font(.title3.monospacedDigit().weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .contentTransition(.numericText())
-
-                    offsetButton(systemName: "plus") {
-                        player.nudgeSubtitle(0.1)
-                    }
+                ViewThatFits(in: .horizontal) {
+                    subtitleOffsetControls(axis: .horizontal)
+                    subtitleOffsetControls(axis: .vertical)
                 }
             }
         }
@@ -307,65 +394,22 @@ struct PlayerMoreControlsView: View {
     private var sleepTimerCard: some View {
         controlCard {
             VStack(spacing: 18) {
-                HStack(spacing: 16) {
-                    sleepTimerRing
-
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text("睡眠定时")
-                            .font(.headline)
-
-                        Text(sleepTimerStatusText)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                            .contentTransition(.numericText())
-                    }
-
-                    Spacer()
-
-                    HStack(spacing: 10) {
-                        if player.state.isSleepTimerRunning || player.state.isSleepTimerPaused {
-                            Button {
-                                player.setSleepTimer(duration: nil)
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.subheadline.weight(.bold))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 40, height: 40)
-                                    .background(Color(.tertiarySystemFill), in: Circle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("取消睡眠定时")
-                            .transition(.scale(scale: 0.86).combined(with: .opacity))
-                        }
-
-                        Button {
-                            player.toggleSleepTimer(duration: timerMinutes * 60)
-                        } label: {
-                            Image(systemName: timerActionIcon)
-                                .font(.headline.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 50, height: 50)
-                                .background(Color.blue, in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(timerActionLabel)
-                    }
-                    .animation(.smooth(duration: 0.22), value: player.state.isSleepTimerRunning)
-                    .animation(.smooth(duration: 0.22), value: player.state.isSleepTimerPaused)
+                ViewThatFits(in: .horizontal) {
+                    sleepTimerHeader(axis: .horizontal)
+                    sleepTimerHeader(axis: .vertical)
                 }
 
                 VStack(spacing: 8) {
                     Slider(value: $timerMinutes, in: 5...180, step: 5)
 
                     HStack {
-                        Text("5 分钟")
+                        Text(L10n.minuteCount(5))
                         Spacer()
-                        Text("\(Int(timerMinutes)) 分钟")
+                        Text(L10n.minuteCount(Int(timerMinutes)))
                             .fontWeight(.semibold)
                             .foregroundStyle(.primary)
                         Spacer()
-                        Text("180 分钟")
+                        Text(L10n.minuteCount(180))
                     }
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -373,6 +417,70 @@ struct PlayerMoreControlsView: View {
                 }
 
             }
+        }
+    }
+
+    private func subtitleOffsetControls(axis: Axis) -> some View {
+        Group {
+            if axis == .horizontal {
+                HStack(spacing: 14) { subtitleOffsetControlContent }
+            } else {
+                VStack(spacing: 12) { subtitleOffsetControlContent }
+            }
+        }
+    }
+
+    @ViewBuilder private var subtitleOffsetControlContent: some View {
+        offsetButton(systemName: "minus") { player.nudgeSubtitle(-0.1) }
+        Text(String(format: "%+.1fs", player.state.subtitleOffset))
+            .font(.title3.monospacedDigit().weight(.semibold))
+            .frame(maxWidth: .infinity)
+            .contentTransition(.numericText())
+        offsetButton(systemName: "plus") { player.nudgeSubtitle(0.1) }
+    }
+
+    private func sleepTimerHeader(axis: Axis) -> some View {
+        Group {
+            if axis == .horizontal {
+                HStack(spacing: 16) { sleepTimerHeaderContent }
+            } else {
+                VStack(spacing: 12) { sleepTimerHeaderContent }
+            }
+        }
+    }
+
+    @ViewBuilder private var sleepTimerHeaderContent: some View {
+        sleepTimerRing
+        VStack(alignment: .leading, spacing: 7) {
+            Text("睡眠定时").font(.headline)
+            Text(sleepTimerStatusText)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .contentTransition(.numericText())
+        }
+        Spacer(minLength: 0)
+        HStack(spacing: 10) {
+            if player.state.isSleepTimerRunning || player.state.isSleepTimerPaused {
+                Button { player.setSleepTimer(duration: nil) } label: {
+                    Image(systemName: "xmark")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                        .background(Color(.tertiarySystemFill), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("取消睡眠定时")
+            }
+            Button { player.toggleSleepTimer(duration: timerMinutes * 60) } label: {
+                Image(systemName: timerActionIcon)
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 50, height: 50)
+                    .background(Color.blue, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(timerActionLabel)
         }
     }
 
@@ -401,7 +509,7 @@ struct PlayerMoreControlsView: View {
         guard let remaining = player.state.remainingSleepTime else {
             return "未开启"
         }
-        return "剩余 \(player.formattedTime(remaining))"
+        return L10n.format("剩余 %@", player.formattedTime(remaining))
     }
 
     private func controlCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
@@ -561,9 +669,9 @@ private struct SubtitleBrowserRow: View {
 
     private var detailText: String {
         if item.kind == .folder {
-            return "\(item.childCount ?? 0) 个项目"
+            return L10n.itemCount(item.childCount ?? 0)
         }
-        let size = ByteCountFormatter.string(fromByteCount: item.fileSize, countStyle: .file)
+        let size = MediaMetadataFormatter.fileSize(item.fileSize)
         let ext = item.fileExtension.isEmpty ? "文件" : item.fileExtension
         return "\(ext) \(size)"
     }

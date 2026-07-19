@@ -22,7 +22,7 @@ struct SettingsView: View {
                 }
 
                 Section("文件") {
-                    SettingsInfoRow(icon: "folder", title: "资料页根目录", value: "Files > 我的 iPhone > Whisper")
+                    SettingsInfoRow(icon: "folder", title: "资料页根目录", value: AppStorageLocation.localizedFilesPath)
                     SettingsInfoRow(icon: "arrow.triangle.2.circlepath", title: "同步方式", value: "直接读取 Files 中的文件夹；外部增删改会自动同步")
                     Button {
                         library.refresh()
@@ -31,15 +31,12 @@ struct SettingsView: View {
                     }
                 }
             }
+            .frame(maxWidth: BottomChromeMetrics.maximumContentWidth)
+            .frame(maxWidth: .infinity)
+            .contentMargins(.bottom, BottomChromeMetrics.tabsOnlyContentInset, for: .scrollContent)
             .navigationTitle("设置")
             .navigationDestination(for: SettingsRoute.self) { route in
                 destination(for: route)
-                    .edgeBackGesture {
-                        popSettingsRoute()
-                    }
-            }
-            .edgeBackGesture(isEnabled: !path.isEmpty) {
-                popSettingsRoute()
             }
         }
     }
@@ -69,10 +66,6 @@ struct SettingsView: View {
         }
     }
 
-    private func popSettingsRoute() {
-        guard !path.isEmpty else { return }
-        path.removeLast()
-    }
 }
 
 private enum SettingsRoute: Hashable, Identifiable {
@@ -134,7 +127,7 @@ private enum SettingsRoute: Hashable, Identifiable {
         case .remote:
             return "耳机和锁屏控制映射"
         case .about:
-            return "版本、作者与项目主页"
+            return "版本与应用信息"
         }
     }
 }
@@ -332,34 +325,11 @@ private struct RemoteSettingsView: View {
 }
 
 private struct AboutSettingsView: View {
-    private let githubURL = URL(string: "https://github.com/someone-tokki/Whisper")!
-
     var body: some View {
         List {
             Section {
                 SettingsInfoRow(icon: "app", title: "版本号", value: appVersion)
-                SettingsInfoRow(icon: "person", title: "作者", value: "someone-tokki")
-                Link(destination: githubURL) {
-                    HStack(spacing: 12) {
-                        Image(systemName: "chevron.left.forwardslash.chevron.right")
-                            .foregroundStyle(.red)
-                            .frame(width: 24)
-
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("GitHub")
-                                .foregroundStyle(.primary)
-                            Text("someone-tokki/Whisper")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-
-                        Spacer()
-
-                        Image(systemName: "arrow.up.right")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                }
+                SettingsInfoRow(icon: "waveform", title: "应用", value: "Whisper")
             }
         }
         .navigationTitle("关于")

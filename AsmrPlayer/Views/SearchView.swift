@@ -11,6 +11,7 @@ struct SearchView: View {
     @State private var query = ""
     @State private var debouncedQuery = ""
     @State private var queryDebounceTask: Task<Void, Never>?
+    @State private var previewItem: LibraryItem?
 
     private var filteredResults: [LibraryItem] {
         let text = debouncedQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -50,6 +51,8 @@ struct SearchView: View {
                     }
                 }
             }
+            .frame(maxWidth: BottomChromeMetrics.maximumContentWidth)
+            .frame(maxWidth: .infinity)
             .navigationTitle("搜索")
             .searchable(text: $query, prompt: "搜索文件或文件夹")
             .onAppear {
@@ -73,6 +76,9 @@ struct SearchView: View {
                 }
             }
         }
+        .sheet(item: $previewItem) { item in
+            FilePreviewView(item: item)
+        }
     }
 
     @ViewBuilder
@@ -86,7 +92,6 @@ struct SearchView: View {
                 progress: progressStore.record(for: item.url)
             )
         }
-        .disabled(item.kind == .image || item.kind == .document || item.kind == .other)
     }
 
     private func open(_ item: LibraryItem) {
@@ -103,7 +108,7 @@ struct SearchView: View {
             library.importSubtitle(from: item.url, player: player)
             dismiss()
         case .image, .document, .other:
-            break
+            previewItem = item
         }
     }
 }
@@ -204,10 +209,10 @@ private struct SearchResultRow: View {
 
     private var detailText: String {
         if item.kind == .folder {
-            return "\(item.childCount ?? 0) 个项目"
+            return L10n.itemCount(item.childCount ?? 0)
         }
         let duration = videoMetadata?.duration.map { "\(formatTime($0)) · " } ?? ""
-        return "\(duration)\(item.fileExtension) · \(ByteCountFormatter.string(fromByteCount: item.fileSize, countStyle: .file))"
+        return "\(duration)\(item.fileExtension) · \(MediaMetadataFormatter.fileSize(item.fileSize))"
     }
 
     private func formatTime(_ interval: TimeInterval) -> String {

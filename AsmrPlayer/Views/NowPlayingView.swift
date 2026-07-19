@@ -33,7 +33,7 @@ struct NowPlayingView: View {
                 }
 
                 if let remaining = player.state.remainingSleepTime {
-                    Label("睡眠定时 \(player.formattedTime(remaining))", systemImage: "timer")
+                    Label(L10n.format("睡眠定时 %@", player.formattedTime(remaining)), systemImage: "timer")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.white.opacity(0.75))
                         .padding(.horizontal, 12)
@@ -47,12 +47,29 @@ struct NowPlayingView: View {
         }
     }
 
+    @ViewBuilder
     private var artworkIcon: some View {
-        Image(systemName: player.state.isPlaying ? "waveform.circle.fill" : "moon.zzz.circle.fill")
-            .font(.system(size: 92, weight: .light))
-            .foregroundStyle(.mint)
-            .symbolEffect(.pulse, isActive: player.state.isPlaying)
-            .scaleEffect(0.96 + contentProgress * 0.04)
+        if let artwork = player.artwork {
+            Image(uiImage: artwork)
+                .resizable()
+                .scaledToFill()
+                .frame(width: 164, height: 164)
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .stroke(.white.opacity(0.12), lineWidth: 1)
+                }
+                .shadow(color: .black.opacity(0.28), radius: 22, y: 10)
+                .scaleEffect(0.96 + contentProgress * 0.04)
+                .transition(.opacity.combined(with: .scale(scale: 0.94)))
+                .accessibilityLabel("音频封面")
+        } else {
+            Image(systemName: player.state.isPlaying ? "waveform.circle.fill" : "moon.zzz.circle.fill")
+                .font(.system(size: 92, weight: .light))
+                .foregroundStyle(.mint)
+                .symbolEffect(.pulse, isActive: player.state.isPlaying)
+                .scaleEffect(0.96 + contentProgress * 0.04)
+        }
     }
 
     private var titleText: some View {

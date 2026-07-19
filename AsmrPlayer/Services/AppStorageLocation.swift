@@ -1,6 +1,18 @@
 import Foundation
+import UIKit
 
 enum AppStorageLocation {
+    @MainActor static var localizedFilesPath: String {
+        let deviceRoot = UIDevice.current.userInterfaceIdiom == .pad
+            ? L10n.string("我的 iPad")
+            : L10n.string("我的 iPhone")
+        return "\(deviceRoot) > Whisper"
+    }
+
+    @MainActor static func localizedFilesPath(relativePath: String) -> String {
+        guard !relativePath.isEmpty else { return localizedFilesPath }
+        return "\(localizedFilesPath) > \(relativePath)"
+    }
     static var applicationSupportDirectory: URL {
         FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]

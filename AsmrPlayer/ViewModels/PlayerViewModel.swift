@@ -3,11 +3,13 @@ import Combine
 import Foundation
 import MediaPlayer
 import SwiftUI
+import UIKit
 
 @MainActor
 final class PlayerViewModel: ObservableObject {
     @Published private(set) var state = PlayerState()
     @Published private(set) var subtitles: [SubtitleCue] = []
+    @Published private(set) var artwork: UIImage?
     @Published var errorMessage: String?
     @Published var statusMessage: String?
     @Published var pictureInPicture = PictureInPictureService()
@@ -17,16 +19,23 @@ final class PlayerViewModel: ObservableObject {
     let player = AVPlayer()
 
     private var timeObserver: Any?
+    private var itemStatusObservation: NSKeyValueObservation?
+    private var itemDurationObservation: NSKeyValueObservation?
+    private var timeControlStatusObservation: NSKeyValueObservation?
     private var sleepTimerTask: Task<Void, Never>?
-    private var durationTask: Task<Void, Never>?
     private var activeMediaSecurityURL: URL?
     private let progressStore = PlaybackProgressStore.shared
+    private var durationTracker = PlaybackDurationTracker()
+    private var activeDurationToken: UUID?
     private var pendingRestoreURL: URL?
     private var lastProgressSaveDate = Date.distantPast
     private var didHandleCurrentItemEnd = false
-    private weak var durationLoadedItem: AVPlayerItem?
+    private var playbackRequested = false
     private let speechSynthesizer = AVSpeechSynthesizer()
     private var lastSpokenSubtitleID: UUID?
+    private var artworkLoadTask: Task<Void, Never>?
+    private var activeArtworkURL: URL?
+    private let artworkCache = NSCache<NSURL, UIImage>()
 
     convenience init() {
         self.init(settings: AppSettings.shared)
@@ -34,10 +43,12 @@ final class PlayerViewModel: ObservableObject {
 
     init(settings: AppSettings) {
         self.settings = settings
+        artworkCache.countLimit = 12
         state.subtitlesEnabled = settings.subtitlesEnabled
         configureAudioSession(activate: false, reportsErrors: false)
         configurePictureInPicture()
         addPeriodicObserver()
+        observeTimeControlStatus()
         configureRemoteCommands()
     }
 
@@ -49,6 +60,7 @@ final class PlayerViewModel: ObservableObject {
         let assetURL = url
         pictureInPicture.handleMediaWillChange(from: previousState, to: assetURL)
         let item = AVPlayerItem(url: assetURL)
+        clearItemObservers()
         player.replaceCurrentItem(with: item)
         state.playbackQueue.select(assetURL)
         player.volume = state.volume
@@ -56,16 +68,20 @@ final class PlayerViewModel: ObservableObject {
         state.title = MediaLibrary.displayName(for: assetURL)
         state.isVideo = MediaLibrary.isVideo(assetURL)
         state.currentTime = 0
-        state.duration = 0
+        let durationToken = durationTracker.beginMedia()
+        activeDurationToken = durationToken
+        state.duration = durationTracker.duration
         state.isPlaying = false
+        state.playbackPhase = .paused
+        playbackRequested = false
         state.subtitleURL = nil
         state.activeSubtitle = nil
         subtitles = []
         pendingRestoreURL = assetURL
         lastProgressSaveDate = .distantPast
         didHandleCurrentItemEnd = false
-        durationLoadedItem = nil
-        updateDuration(for: item)
+        prepareArtwork(for: assetURL)
+        observe(item: item, durationToken: durationToken)
         subtitleAutoloadHandler?(assetURL)
         if shouldResumePlayback {
             play()
@@ -81,11 +97,11 @@ final class PlayerViewModel: ObservableObject {
             }
             state.subtitleURL = subtitleURL
             refreshActiveSubtitle()
-            statusMessage = "已加载字幕：\(subtitleURL.lastPathComponent)"
+            statusMessage = L10n.format("已加载字幕：%@", subtitleURL.lastPathComponent)
             return true
         } catch {
             if reportsErrors {
-                errorMessage = "无法读取字幕：\(error.localizedDescription)"
+                errorMessage = L10n.format("无法读取字幕：%@", error.localizedDescription)
             }
             return false
         }
@@ -97,15 +113,19 @@ final class PlayerViewModel: ObservableObject {
 
     func play() {
         guard player.currentItem != nil else { return }
+        playbackRequested = true
         configureAudioSession(activate: true)
         player.playImmediately(atRate: state.playbackRate)
         state.isPlaying = true
+        state.playbackPhase = .buffering
         updateNowPlaying()
     }
 
     func pause() {
+        playbackRequested = false
         player.pause()
         state.isPlaying = false
+        state.playbackPhase = player.currentItem == nil ? .idle : .paused
         updateNowPlaying()
     }
 
@@ -330,7 +350,7 @@ final class PlayerViewModel: ObservableObject {
             }
         } catch {
             if reportsErrors {
-                errorMessage = "音频会话配置失败：\(error.localizedDescription)"
+                errorMessage = L10n.format("音频会话配置失败：%@", error.localizedDescription)
             }
         }
     }
@@ -370,6 +390,28 @@ final class PlayerViewModel: ObservableObject {
                 self.handlePlaybackEndIfNeeded()
             }
         }
+    }
+
+    private func observeTimeControlStatus() {
+        timeControlStatusObservation = player.observe(\AVPlayer.timeControlStatus, options: [.initial, .new]) { [weak self] observedPlayer, _ in
+            Task { @MainActor [weak self] in
+                self?.syncPlaybackState(with: observedPlayer.timeControlStatus)
+            }
+        }
+    }
+
+    private func syncPlaybackState(with status: AVPlayer.TimeControlStatus) {
+        let phase = PlaybackPhase.resolve(
+            hasCurrentItem: player.currentItem != nil,
+            intendsToPlay: playbackRequested,
+            timeControlStatus: status,
+            itemFailed: player.currentItem?.status == .failed
+        )
+        let isPlaying = phase == .playing || phase == .buffering
+        guard state.playbackPhase != phase || state.isPlaying != isPlaying else { return }
+        state.playbackPhase = phase
+        state.isPlaying = isPlaying
+        updateNowPlaying()
     }
 
     private func handlePlaybackEndIfNeeded() {
@@ -447,27 +489,57 @@ final class PlayerViewModel: ObservableObject {
         }
     }
 
-    private func updateDuration(for item: AVPlayerItem?) {
-        guard let item else { return }
-        guard durationLoadedItem !== item else { return }
-        durationLoadedItem = item
-        durationTask?.cancel()
-        durationTask = Task { @MainActor [weak self, weak item] in
-            guard let self, let item else { return }
-            do {
-                let duration = try await item.asset.load(.duration).seconds
-                guard !Task.isCancelled, duration.isFinite, duration > 0 else { return }
-                self.state.duration = duration
-                if let pending = self.pendingRestoreURL {
-                    self.pendingRestoreURL = nil
-                    self.restoreProgress(for: pending)
-                }
-                self.updateNowPlaying()
-            } catch {
-                guard !Task.isCancelled else { return }
-                self.errorMessage = "无法读取媒体时长：\(error.localizedDescription)"
+    private func observe(item: AVPlayerItem, durationToken: UUID) {
+        itemStatusObservation = item.observe(\AVPlayerItem.status, options: [.initial, .new]) { [weak self] observedItem, _ in
+            Task { @MainActor [weak self] in
+                self?.handleStatusChange(for: observedItem, durationToken: durationToken)
             }
         }
+        itemDurationObservation = item.observe(\AVPlayerItem.duration, options: [.initial, .new]) { [weak self] observedItem, _ in
+            let duration = observedItem.duration.seconds
+            Task { @MainActor [weak self] in
+                self?.acceptDuration(duration, for: observedItem, durationToken: durationToken)
+            }
+        }
+    }
+
+    private func clearItemObservers() {
+        itemStatusObservation?.invalidate()
+        itemStatusObservation = nil
+        itemDurationObservation?.invalidate()
+        itemDurationObservation = nil
+        activeDurationToken = nil
+    }
+
+    private func handleStatusChange(for item: AVPlayerItem, durationToken: UUID) {
+        guard player.currentItem === item else { return }
+        switch item.status {
+        case .readyToPlay:
+            acceptDuration(item.duration.seconds, for: item, durationToken: durationToken)
+        case .failed:
+            playbackRequested = false
+            state.isPlaying = false
+            state.playbackPhase = .failed
+            if let error = item.error {
+                errorMessage = L10n.format("无法播放媒体：%@", error.localizedDescription)
+            }
+        case .unknown:
+            break
+        @unknown default:
+            break
+        }
+    }
+
+    private func acceptDuration(_ candidate: TimeInterval, for item: AVPlayerItem, durationToken: UUID) {
+        guard player.currentItem === item,
+              activeDurationToken == durationToken,
+              durationTracker.accept(candidate, for: durationToken) else { return }
+        state.duration = durationTracker.duration
+        if let pending = pendingRestoreURL {
+            pendingRestoreURL = nil
+            restoreProgress(for: pending)
+        }
+        updateNowPlaying()
     }
 
     private func refreshActiveSubtitle() {
@@ -551,6 +623,53 @@ final class PlayerViewModel: ObservableObject {
         activeMediaSecurityURL = nil
     }
 
+    private func prepareArtwork(for url: URL) {
+        artworkLoadTask?.cancel()
+        activeArtworkURL = url
+        artwork = nil
+
+        guard !MediaLibrary.isVideo(url) else {
+            updateNowPlaying()
+            return
+        }
+
+        let cacheKey = url.standardizedFileURL as NSURL
+        if let cached = artworkCache.object(forKey: cacheKey) {
+            artwork = cached
+            updateNowPlaying()
+            return
+        }
+
+        artworkLoadTask = Task { [weak self] in
+            let data = await Self.embeddedArtworkData(for: url)
+            guard !Task.isCancelled, let self else { return }
+            guard activeArtworkURL == url else { return }
+
+            let image = data.flatMap(UIImage.init(data:))
+            artwork = image
+            if let image {
+                artworkCache.setObject(image, forKey: cacheKey)
+            }
+            updateNowPlaying()
+        }
+    }
+
+    nonisolated private static func embeddedArtworkData(for url: URL) async -> Data? {
+        let asset = AVURLAsset(url: url)
+        guard let metadata = try? await asset.load(.commonMetadata) else { return nil }
+        let artworkItems = AVMetadataItem.metadataItems(
+            from: metadata,
+            filteredByIdentifier: .commonIdentifierArtwork
+        )
+
+        for item in artworkItems {
+            if let data = try? await item.load(.dataValue), !data.isEmpty {
+                return data
+            }
+        }
+        return nil
+    }
+
     private func updateNowPlaying() {
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: state.title,
@@ -559,6 +678,11 @@ final class PlayerViewModel: ObservableObject {
         ]
         if state.duration > 0 {
             info[MPMediaItemPropertyPlaybackDuration] = state.duration
+        }
+        if let artwork {
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: artwork.size) { _ in
+                artwork
+            }
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }

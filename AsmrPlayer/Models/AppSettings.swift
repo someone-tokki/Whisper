@@ -86,7 +86,7 @@ enum AppTheme: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .system: "跟随系统"
+        case .system: L10n.string("跟随系统")
         case .light: "Light"
         case .dark: "Dark"
         }
@@ -111,10 +111,10 @@ enum AppLanguage: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .system: "跟随系统"
-        case .simplifiedChinese: "简体中文"
+        case .system: L10n.string("跟随系统")
+        case .simplifiedChinese: L10n.string("简体中文")
         case .english: "English"
-        case .japanese: "日本語"
+        case .japanese: L10n.string("日本語")
         }
     }
 
@@ -160,13 +160,13 @@ enum SearchFilter: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .video: "视频"
-        case .audio: "音频"
-        case .image: "图像"
-        case .subtitle: "字幕"
-        case .document: "文档"
-        case .folder: "文件夹"
-        case .other: "其他"
+        case .video: L10n.string("视频")
+        case .audio: L10n.string("音频")
+        case .image: L10n.string("图像")
+        case .subtitle: L10n.string("字幕")
+        case .document: L10n.string("文档")
+        case .folder: L10n.string("文件夹")
+        case .other: L10n.string("其他")
         }
     }
 
@@ -193,10 +193,10 @@ enum SubtitleLanguage: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .chinese: "中文"
-        case .english: "English"
-        case .japanese: "Japanese"
-        case .auto: "更多/自动"
+        case .chinese: L10n.string("中文")
+        case .english: L10n.string("英文")
+        case .japanese: L10n.string("日文")
+        case .auto: L10n.string("更多/自动")
         }
     }
 
@@ -219,9 +219,9 @@ enum SubtitleSpeechLanguage: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .chinese: "中文"
-        case .english: "English"
-        case .japanese: "Japanese"
+        case .chinese: L10n.string("中文")
+        case .english: L10n.string("英文")
+        case .japanese: L10n.string("日文")
         }
     }
 
@@ -246,8 +246,8 @@ enum SubtitleFontFamily: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .system: "系统字体"
-        case .rounded: "系统圆体"
+        case .system: L10n.string("系统字体")
+        case .rounded: L10n.string("系统圆体")
         case .pingFang: "PingFang SC"
         case .helveticaNeue: "Helvetica Neue"
         case .avenirNext: "Avenir Next"
@@ -274,8 +274,8 @@ enum SubtitleFontStyle: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .regular: "普通"
-        case .bold: "加粗"
+        case .regular: L10n.string("普通")
+        case .bold: L10n.string("加粗")
         }
     }
 }
@@ -290,10 +290,10 @@ enum RemoteCommandAction: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .previousTrack: "上一首曲目"
-        case .nextTrack: "下一首曲目"
-        case .skipForward: "快进"
-        case .skipBackward: "快退"
+        case .previousTrack: L10n.string("上一首曲目")
+        case .nextTrack: L10n.string("下一首曲目")
+        case .skipForward: L10n.string("快进")
+        case .skipBackward: L10n.string("快退")
         }
     }
 }

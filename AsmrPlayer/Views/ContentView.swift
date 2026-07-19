@@ -66,6 +66,7 @@ struct ContentView: View {
             .environmentObject(player)
             .padding(.horizontal, 12)
             .padding(.bottom, 0)
+            .frame(maxWidth: BottomChromeMetrics.maximumChromeWidth)
             .opacity(showExpandedPlayer ? 0 : 1)
             .allowsHitTesting(!showExpandedPlayer)
             .zIndex(1)

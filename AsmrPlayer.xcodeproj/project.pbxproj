@@ -42,7 +42,21 @@
 		A1000000000000000000005C /* AppStorageLocation.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000005B /* AppStorageLocation.swift */; };
 		A1000000000000000000005E /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000005D /* PrivacyInfo.xcprivacy */; };
 		A10000000000000000000062 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000005F /* Localizable.strings */; };
+		A10000000000000000000064 /* SwipeActionRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000065 /* SwipeActionRow.swift */; };
+		A10000000000000000000066 /* Localizable.stringsdict in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000067 /* Localizable.stringsdict */; };
+		B10000000000000000000001 /* WhisperTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000002 /* WhisperTests.swift */; };
+		B1000000000000000000000E /* XCTest.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000D /* XCTest.framework */; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		B1000000000000000000000B /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A10000000000000000000024 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A10000000000000000000020;
+			remoteInfo = Whisper;
+		};
+/* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
 		A1000000000000000000000C /* Whisper.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Whisper.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -84,6 +98,13 @@
 		A10000000000000000000060 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/Localizable.strings"; sourceTree = "<group>"; };
 		A10000000000000000000061 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/Localizable.strings; sourceTree = "<group>"; };
 		A10000000000000000000063 /* ja */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ja; path = ja.lproj/Localizable.strings; sourceTree = "<group>"; };
+		A10000000000000000000065 /* SwipeActionRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwipeActionRow.swift; sourceTree = "<group>"; };
+		A10000000000000000000068 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.stringsdict; name = "zh-Hans"; path = "zh-Hans.lproj/Localizable.stringsdict"; sourceTree = "<group>"; };
+		A10000000000000000000069 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.stringsdict; name = en; path = en.lproj/Localizable.stringsdict; sourceTree = "<group>"; };
+		A1000000000000000000006A /* ja */ = {isa = PBXFileReference; lastKnownFileType = text.plist.stringsdict; name = ja; path = ja.lproj/Localizable.stringsdict; sourceTree = "<group>"; };
+		B10000000000000000000002 /* WhisperTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WhisperTests.swift; sourceTree = "<group>"; };
+		B10000000000000000000003 /* WhisperTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = WhisperTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		B1000000000000000000000D /* XCTest.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = XCTest.framework; path = System/Library/Frameworks/XCTest.framework; sourceTree = SDKROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -94,15 +115,32 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		B10000000000000000000005 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B1000000000000000000000E /* XCTest.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		9D01BA17300B94AB00046DC8 /* Recovered References */ = {
+			isa = PBXGroup;
+			children = (
+				B1000000000000000000000D /* XCTest.framework */,
+			);
+			name = "Recovered References";
+			sourceTree = "<group>";
+		};
 		A1000000000000000000001C /* AsmrPlayer */ = {
 			isa = PBXGroup;
 			children = (
 				A10000000000000000000010 /* Info.plist */,
 				A1000000000000000000005D /* PrivacyInfo.xcprivacy */,
 				A1000000000000000000005F /* Localizable.strings */,
+				A10000000000000000000067 /* Localizable.stringsdict */,
 				A10000000000000000000057 /* Assets.xcassets */,
 				A10000000000000000000011 /* AsmrPlayerApp.swift */,
 				A1000000000000000000002A /* Models */,
@@ -117,7 +155,9 @@
 			isa = PBXGroup;
 			children = (
 				A1000000000000000000001C /* AsmrPlayer */,
+				B10000000000000000000004 /* WhisperTests */,
 				A1000000000000000000001F /* Products */,
+				9D01BA17300B94AB00046DC8 /* Recovered References */,
 			);
 			sourceTree = "<group>";
 		};
@@ -125,6 +165,7 @@
 			isa = PBXGroup;
 			children = (
 				A1000000000000000000000C /* Whisper.app */,
+				B10000000000000000000003 /* WhisperTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -184,8 +225,17 @@
 				A1000000000000000000001A /* NowPlayingView.swift */,
 				A10000000000000000000018 /* PlayerControlsView.swift */,
 				A10000000000000000000019 /* SubtitleOverlayView.swift */,
+				A10000000000000000000065 /* SwipeActionRow.swift */,
 			);
 			path = Views;
+			sourceTree = "<group>";
+		};
+		B10000000000000000000004 /* WhisperTests */ = {
+			isa = PBXGroup;
+			children = (
+				B10000000000000000000002 /* WhisperTests.swift */,
+			);
+			path = WhisperTests;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -210,6 +260,25 @@
 			productReference = A1000000000000000000000C /* Whisper.app */;
 			productType = "com.apple.product-type.application";
 		};
+		B10000000000000000000007 /* WhisperTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B10000000000000000000008 /* Build configuration list for PBXNativeTarget "WhisperTests" */;
+			buildPhases = (
+				B10000000000000000000006 /* Sources */,
+				B10000000000000000000005 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				B1000000000000000000000C /* PBXTargetDependency */,
+			);
+			name = WhisperTests;
+			packageProductDependencies = (
+			);
+			productName = WhisperTests;
+			productReference = B10000000000000000000003 /* WhisperTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -222,6 +291,10 @@
 				TargetAttributes = {
 					A10000000000000000000020 = {
 						CreatedOnToolsVersion = 26.5;
+					};
+					B10000000000000000000007 = {
+						CreatedOnToolsVersion = 26.5;
+						TestTargetID = A10000000000000000000020;
 					};
 				};
 			};
@@ -242,6 +315,7 @@
 			projectRoot = "";
 			targets = (
 				A10000000000000000000020 /* Whisper */,
+				B10000000000000000000007 /* WhisperTests */,
 			);
 		};
 /* End PBXProject section */
@@ -254,6 +328,7 @@
 				A10000000000000000000058 /* Assets.xcassets in Resources */,
 				A1000000000000000000005E /* PrivacyInfo.xcprivacy in Resources */,
 				A10000000000000000000062 /* Localizable.strings in Resources */,
+				A10000000000000000000066 /* Localizable.stringsdict in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -296,10 +371,27 @@
 				A1000000000000000000004F /* PlaylistStore.swift in Sources */,
 				A1000000000000000000005A /* FilePreviewView.swift in Sources */,
 				A1000000000000000000005C /* AppStorageLocation.swift in Sources */,
+				A10000000000000000000064 /* SwipeActionRow.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B10000000000000000000006 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B10000000000000000000001 /* WhisperTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		B1000000000000000000000C /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A10000000000000000000020 /* Whisper */;
+			targetProxy = B1000000000000000000000B /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin PBXVariantGroup section */
 		A1000000000000000000005F /* Localizable.strings */ = {
@@ -310,6 +402,16 @@
 				A10000000000000000000063 /* ja */,
 			);
 			name = Localizable.strings;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000067 /* Localizable.stringsdict */ = {
+			isa = PBXVariantGroup;
+			children = (
+				A10000000000000000000068 /* zh-Hans */,
+				A10000000000000000000069 /* en */,
+				A1000000000000000000006A /* ja */,
+			);
+			name = Localizable.stringsdict;
 			sourceTree = "<group>";
 		};
 /* End PBXVariantGroup section */
@@ -439,7 +541,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 3;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = AsmrPlayer/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Whisper;
@@ -449,7 +551,7 @@
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 1.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.Whisper;
 				PRODUCT_NAME = Whisper;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -466,7 +568,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 3;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = AsmrPlayer/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Whisper;
@@ -476,7 +578,7 @@
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 1.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.Whisper;
 				PRODUCT_NAME = Whisper;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -485,6 +587,36 @@
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		B10000000000000000000009 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.WhisperTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Whisper.app/Whisper";
+			};
+			name = Debug;
+		};
+		B1000000000000000000000A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.WhisperTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Whisper.app/Whisper";
 			};
 			name = Release;
 		};
@@ -505,6 +637,15 @@
 			buildConfigurations = (
 				A10000000000000000000026 /* Debug */,
 				A10000000000000000000027 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B10000000000000000000008 /* Build configuration list for PBXNativeTarget "WhisperTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B10000000000000000000009 /* Debug */,
+				B1000000000000000000000A /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

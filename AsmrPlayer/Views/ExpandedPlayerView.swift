@@ -29,6 +29,8 @@ struct ExpandedPlayerView: View {
 
                         PlayerControlsView()
                             .padding(.horizontal, 20)
+                            .frame(maxWidth: BottomChromeMetrics.maximumContentWidth)
+                            .frame(maxWidth: .infinity)
                             .opacity(contentProgress)
                             .offset(y: 10 * (1 - contentProgress))
                     }
@@ -71,8 +73,7 @@ private struct FullscreenVideoPlayerView: View {
     @State private var showSubtitleTools = false
     @State private var showSubtitlePicker = false
     @State private var isInterfaceLocked = false
-    @State private var sliderValue: Double = 0
-    @State private var isSeeking = false
+    @State private var scrubState = PlaybackScrubState()
     @State private var hideControlsTask: Task<Void, Never>?
     @State private var gestureMode: VideoGestureMode?
     @State private var gestureStartTime: TimeInterval = 0
@@ -115,7 +116,7 @@ private struct FullscreenVideoPlayerView: View {
                     interactionLayer(in: proxy.size, safeArea: safeArea)
                         .zIndex(1)
                 }
-                subtitleLayer
+                subtitleLayer(size: proxy.size)
                     .zIndex(2)
 
                 if let hud {
@@ -148,6 +149,7 @@ private struct FullscreenVideoPlayerView: View {
             scheduleControlsAutoHide()
         }
         .onDisappear {
+            scrubState.cancel()
             cancelControlsAutoHide()
             cancelLockedControlsAutoHide()
             cancelHUDHide()
@@ -173,6 +175,17 @@ private struct FullscreenVideoPlayerView: View {
         .onChange(of: player.state.isPlaying) { _, _ in
             scheduleControlsAutoHide()
         }
+        .onChange(of: player.state.sourceURL) { _, _ in
+            scrubState.cancel()
+        }
+        .onChange(of: player.state.hasKnownDuration) { _, hasKnownDuration in
+            if !hasKnownDuration {
+                scrubState.cancel()
+            }
+        }
+        .onChange(of: player.state.playbackPhase) { _, _ in
+            scrubState.cancel()
+        }
         .animation(nil, value: showControls)
         .animation(nil, value: isInterfaceLocked)
         .animation(nil, value: showSubtitleTools)
@@ -196,15 +209,19 @@ private struct FullscreenVideoPlayerView: View {
         )
     }
 
-    private var subtitleLayer: some View {
-        VStack {
+    private func subtitleLayer(size: CGSize) -> some View {
+        let isLandscape = size.width > size.height
+        return VStack {
             Spacer()
 
             if let cue = player.state.activeSubtitle {
                 SubtitleOverlayView(cue: cue, style: .floating)
                     .scaleEffect(player.state.subtitleFontScale)
                     .padding(.horizontal, 28)
-                    .padding(.bottom, (showControls ? 132 : 42) + player.state.subtitleVerticalOffset)
+                    .padding(
+                        .bottom,
+                        (showControls ? (isLandscape ? 132 : 188) : 42) + player.state.subtitleVerticalOffset
+                    )
             }
         }
         .animation(.easeInOut(duration: 0.2), value: showControls)
@@ -356,51 +373,85 @@ private struct FullscreenVideoPlayerView: View {
 
     private var progressControl: some View {
         VStack(spacing: 7) {
-            Slider(
-                value: Binding(
-                    get: { isSeeking ? sliderValue : player.state.currentTime },
-                    set: { value in
-                        sliderValue = value
-                        isSeeking = true
-                        cancelControlsAutoHide()
-                        showHUD(.seek(target: value, duration: player.state.duration, delta: value - player.state.currentTime))
+            if player.state.hasKnownDuration {
+                Slider(
+                    value: Binding(
+                        get: { scrubState.displayTime(currentTime: player.state.currentTime) },
+                        set: { value in
+                            scrubState.update(to: value)
+                            cancelControlsAutoHide()
+                            showHUD(.seek(target: value, duration: player.state.duration, delta: value - player.state.currentTime))
+                        }
+                    ),
+                    in: 0...player.state.duration,
+                    onEditingChanged: { editing in
+                        if editing {
+                            if !scrubState.isSeeking {
+                                scrubState.begin(at: player.state.currentTime)
+                            }
+                            cancelControlsAutoHide()
+                            showHUD(.seek(target: scrubState.previewTime, duration: player.state.duration, delta: 0))
+                        } else if let target = scrubState.finish() {
+                            player.seek(to: target)
+                            showHUD(.seek(target: target, duration: player.state.duration, delta: 0))
+                            scheduleHUDHide()
+                            scheduleControlsAutoHide()
+                        }
                     }
-                ),
-                in: 0...max(player.state.duration, 1),
-                onEditingChanged: { editing in
-                    if !editing {
-                        player.seek(to: sliderValue)
-                        isSeeking = false
-                        showHUD(.seek(target: sliderValue, duration: player.state.duration, delta: 0))
-                        scheduleHUDHide()
-                        scheduleControlsAutoHide()
-                    } else {
-                        cancelControlsAutoHide()
-                        sliderValue = player.state.currentTime
-                        showHUD(.seek(target: sliderValue, duration: player.state.duration, delta: 0))
-                    }
-                }
-            )
-            .tint(.white)
+                )
+                .tint(.white)
 
-            HStack {
-                Text(player.formattedTime(player.state.currentTime))
-                Spacer()
-                Text("-\(player.formattedTime(max(player.state.duration - player.state.currentTime, 0)))")
+                HStack {
+                    Text(player.formattedTime(player.state.currentTime))
+                    Spacer()
+                    Text("-\(player.formattedTime(player.state.remainingPlaybackTime ?? 0))")
+                }
+                .font(.caption.monospacedDigit().weight(.medium))
+                .foregroundStyle(.white.opacity(0.82))
+            } else {
+                ProgressView()
+                    .progressViewStyle(.linear)
+                    .tint(.white)
+                    .accessibilityLabel("正在获取媒体时长")
+
+                HStack {
+                    Text(player.formattedTime(player.state.currentTime))
+                    Spacer()
+                    Text("正在获取时长")
+                }
+                .font(.caption.monospacedDigit().weight(.medium))
+                .foregroundStyle(.white.opacity(0.82))
             }
-            .font(.caption.monospacedDigit().weight(.medium))
-            .foregroundStyle(.white.opacity(0.82))
         }
     }
 
     private func transportControls(isLandscape: Bool) -> some View {
+        ViewThatFits(in: .horizontal) {
+            videoTransportRow(isLandscape: isLandscape, includesUtilities: true)
+                .frame(minWidth: isLandscape ? 486 : 368)
+
+            VStack(spacing: 8) {
+                videoTransportRow(isLandscape: isLandscape, includesUtilities: false)
+                compactVideoUtilityControls(isLandscape: isLandscape)
+            }
+        }
+    }
+
+    private func videoTransportRow(isLandscape: Bool, includesUtilities: Bool) -> some View {
         HStack(spacing: 0) {
             HStack(spacing: isLandscape ? 18 : 6) {
-                videoTransportButton("pip.enter", iconSize: isLandscape ? 19 : 18, isLandscape: isLandscape) {
-                    player.togglePictureInPicture()
-                    scheduleControlsAutoHide()
+                if includesUtilities {
+                    videoUtilityButton(
+                        "pip.enter",
+                        iconSize: isLandscape ? 19 : 18,
+                        isLandscape: isLandscape,
+                        isEnabled: player.canStartPictureInPicture()
+                    ) {
+                        player.togglePictureInPicture()
+                        scheduleControlsAutoHide()
+                    }
+                    .accessibilityLabel("画中画")
                 }
-                .accessibilityLabel("开启画中画")
 
                 videoTransportButton("backward.end.fill", iconSize: isLandscape ? 18 : 18, isLandscape: isLandscape) {
                     player.playPreviousItem()
@@ -418,14 +469,21 @@ private struct FullscreenVideoPlayerView: View {
                 player.togglePlay()
                 scheduleControlsAutoHide()
             } label: {
-                Image(systemName: player.state.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: isLandscape ? 26 : 38, weight: .semibold))
-                    .frame(width: isLandscape ? 110 : 74, height: isLandscape ? 42 : 74)
-                    .background(.white.opacity(0.20), in: RoundedRectangle(cornerRadius: isLandscape ? 14 : 37, style: .continuous))
-                    .contentShape(Circle())
+                ZStack {
+                    if player.state.playbackPhase == .buffering {
+                        ProgressView()
+                            .tint(.white)
+                    } else {
+                        Image(systemName: player.state.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: isLandscape ? 26 : 38, weight: .semibold))
+                    }
+                }
+                .frame(width: isLandscape ? 110 : 74, height: isLandscape ? 44 : 74)
+                .background(.white.opacity(0.20), in: RoundedRectangle(cornerRadius: isLandscape ? 14 : 37, style: .continuous))
+                .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(player.state.isPlaying ? "暂停" : "播放")
+            .accessibilityLabel(player.state.playbackPhase == .buffering ? "正在缓冲，点按暂停" : (player.state.isPlaying ? "暂停" : "播放"))
             .frame(width: isLandscape ? 118 : 80)
             .padding(.horizontal, isLandscape ? 4 : 0)
 
@@ -439,17 +497,51 @@ private struct FullscreenVideoPlayerView: View {
                     scheduleControlsAutoHide()
                 }
 
-                videoTransportButton(player.state.playbackMode.systemImage, iconSize: isLandscape ? 19 : 18, isLandscape: isLandscape) {
-                    player.cyclePlaybackMode()
-                    showHUD(.message(player.state.playbackMode.title, systemImage: player.state.playbackMode.systemImage))
-                    scheduleHUDHide()
-                    scheduleControlsAutoHide()
+                if includesUtilities {
+                    videoUtilityButton(
+                        player.state.playbackMode.systemImage,
+                        iconSize: isLandscape ? 19 : 18,
+                        isLandscape: isLandscape,
+                        isEnabled: player.state.sourceURL != nil
+                    ) {
+                        cycleVideoPlaybackMode()
+                    }
+                    .accessibilityLabel(player.state.playbackMode.title)
+                    .contentTransition(.symbolEffect(.replace))
                 }
-                .accessibilityLabel(player.state.playbackMode.title)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.leading, isLandscape ? 6 : 0)
         }
+    }
+
+    private func compactVideoUtilityControls(isLandscape: Bool) -> some View {
+        HStack(spacing: 12) {
+            videoUtilityLabelButton(
+                title: "画中画",
+                systemImage: "pip.enter",
+                isEnabled: player.canStartPictureInPicture()
+            ) {
+                player.togglePictureInPicture()
+                scheduleControlsAutoHide()
+            }
+
+            videoUtilityLabelButton(
+                title: player.state.playbackMode.title,
+                systemImage: player.state.playbackMode.systemImage,
+                isEnabled: player.state.sourceURL != nil
+            ) {
+                cycleVideoPlaybackMode()
+            }
+        }
+        .frame(maxWidth: isLandscape ? 420 : .infinity)
+    }
+
+    private func cycleVideoPlaybackMode() {
+        player.cyclePlaybackMode()
+        showHUD(.message(player.state.playbackMode.title, systemImage: player.state.playbackMode.systemImage))
+        scheduleHUDHide()
+        scheduleControlsAutoHide()
     }
 
     private var subtitleTools: some View {
@@ -467,7 +559,7 @@ private struct FullscreenVideoPlayerView: View {
                     } label: {
                         Image(systemName: "xmark")
                             .font(.subheadline.weight(.bold))
-                            .frame(width: 32, height: 32)
+                            .frame(width: 44, height: 44)
                             .background(.white.opacity(0.14), in: Circle())
                     }
                     .buttonStyle(.plain)
@@ -569,6 +661,11 @@ private struct FullscreenVideoPlayerView: View {
             let vertical = abs(translation.height)
             guard max(horizontal, vertical) >= 12 else { return }
             if horizontal > vertical {
+                guard VideoSeekGestureDecision.allowsSeek(hasKnownDuration: player.state.hasKnownDuration) else {
+                    showHUD(.message("时长不可用", systemImage: "clock.badge.exclamationmark"))
+                    scheduleHUDHide()
+                    return
+                }
                 gestureMode = .seek
                 gestureStartTime = player.state.currentTime
                 gestureTargetTime = gestureStartTime
@@ -600,7 +697,7 @@ private struct FullscreenVideoPlayerView: View {
 
     private func handleDragEnded(startLocation: CGPoint, translation: CGSize, size: CGSize) {
         guard !isInterfaceLocked else { return }
-        if gestureMode == .seek {
+        if gestureMode == .seek, player.state.hasKnownDuration {
             player.seek(to: gestureTargetTime)
         }
         gestureMode = nil
@@ -786,6 +883,44 @@ private struct FullscreenVideoPlayerView: View {
         .buttonStyle(.plain)
     }
 
+    private func videoUtilityButton(
+        _ systemName: String,
+        iconSize: CGFloat,
+        isLandscape: Bool,
+        isEnabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: iconSize, weight: .semibold))
+                .foregroundStyle(.white.opacity(isEnabled ? 1 : 0.38))
+                .frame(width: isLandscape ? 48 : 44, height: isLandscape ? 48 : 44)
+                .background(.white.opacity(isLandscape ? 0.16 : 0), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+    }
+
+    private func videoUtilityLabelButton(
+        title: String,
+        systemImage: String,
+        isEnabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white.opacity(isEnabled ? 1 : 0.38))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .contentShape(Rectangle())
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+    }
+
     private func overlayButton(_ systemName: String, isLandscape: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
@@ -854,7 +989,7 @@ private struct VideoHUDView: View {
     private var primaryText: String {
         switch hud {
         case .skip(let seconds):
-            seconds < 0 ? "-5s" : "+15s"
+            PlaybackFeedbackFormatter.skipText(for: seconds)
         case .seek(let target, let duration, _):
             "\(format(target)) / \(format(duration))"
         case .level(let title, _, let value):

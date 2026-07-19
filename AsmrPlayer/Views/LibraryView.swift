@@ -10,59 +10,87 @@ struct LibraryView: View {
     @State private var newFolderName = ""
     @State private var confirmDeleteSelection = false
     @State private var previewItem: LibraryItem?
-    @State private var lastScrollOffset: CGFloat?
-    @State private var accumulatedDragDelta: CGFloat = 0
-    @State private var openDeleteRowID: URL?
-    private let scrollCoordinateSpaceName = "library-scroll"
+    @State private var chromeScrollTracker = ChromeScrollTracker()
+    @State private var pendingDeleteItem: LibraryItem?
 
     var body: some View {
         NavigationStack {
             ZStack(alignment: .bottom) {
-                ScrollView {
-                    VStack(spacing: 0) {
-                        ChromeLinkedScrollOffsetReader(coordinateSpaceName: scrollCoordinateSpaceName)
-
-                        if library.items.isEmpty {
-                            emptyState
-                                .padding(.top, 40)
-                        } else {
-                            LazyVStack(spacing: 0) {
-                                ForEach(library.items) { item in
-                                    FileManagerRow(
-                                        item: item,
-                                        isActive: player.state.sourceURL == item.url || player.state.subtitleURL == item.url,
-                                        videoMetadata: videoMetadata.metadata(for: item.url),
-                                        progress: progressStore.record(for: item.url),
-                                        isSelecting: library.isSelecting,
-                                        isSelected: library.isSelected(item),
-                                        open: {
-                                            open(item)
-                                        },
-                                        toggleSelection: {
-                                            library.toggleSelection(item)
-                                        },
-                                        beginSelection: {
-                                            library.beginSelection(with: item)
-                                        },
-                                        openDeleteRowID: $openDeleteRowID,
-                                        delete: {
-                                            library.delete(item)
-                                        }
-                                    )
+                List {
+                    if library.items.isEmpty {
+                        emptyState
+                            .padding(.top, 40)
+                            .listRowInsets(EdgeInsets())
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                    } else {
+                        ForEach(library.items) { item in
+                            FileManagerRow(
+                                item: item,
+                                isActive: player.state.sourceURL == item.url || player.state.subtitleURL == item.url,
+                                videoMetadata: videoMetadata.metadata(for: item.url),
+                                progress: progressStore.record(for: item.url),
+                                isSelecting: library.isSelecting,
+                                isSelected: library.isSelected(item),
+                                toggleSelection: {
+                                    library.toggleSelection(item)
+                                },
+                                beginSelection: {
+                                    library.beginSelection(with: item)
+                                },
+                                delete: {
+                                    pendingDeleteItem = item
+                                }
+                            )
+                            .frame(maxWidth: BottomChromeMetrics.maximumContentWidth)
+                            .background(Color(.systemBackground))
+                            .contentShape(.interaction, Rectangle())
+                            .onTapGesture {
+                                open(item)
+                            }
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityAction {
+                                open(item)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .listRowInsets(EdgeInsets())
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color(.systemBackground))
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                if !library.isSelecting {
+                                    Button(role: .destructive) {
+                                        pendingDeleteItem = item
+                                    } label: {
+                                        Label("删除", systemImage: "trash")
+                                    }
                                 }
                             }
                         }
                     }
-                    .padding(.bottom, compactChrome ? 112 : 178)
                 }
-                .coordinateSpace(name: scrollCoordinateSpaceName)
-                .onPreferenceChange(ChromeScrollOffsetPreferenceKey.self, perform: handleChromeLinkedScroll)
-                .background(Color(.systemBackground))
-                .simultaneousGesture(
-                    TapGesture().onEnded {
-                        closeOpenDeleteRow()
-                    }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .contentMargins(
+                    .bottom,
+                    BottomChromeMetrics.stableScrollContentInset(showsMiniPlayer: true),
+                    for: .scrollContent
                 )
+                .background(Color(.systemBackground))
+                .background(alignment: .topLeading) {
+                    ChromeLinkedPanObserver(
+                        onDelta: { delta in
+                            handleChromePanDelta(delta)
+                        },
+                        onEnded: {
+                            handleChromePanEnded()
+                        }
+                    )
+                    .frame(width: 0, height: 0)
+                }
+                .id(library.currentDirectory.standardizedFileURL.path)
+                .onChange(of: compactChrome) { _, _ in
+                    chromeScrollTracker.reset(keepLastOffset: true)
+                }
                 .navigationTitle(library.directoryTitle)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -76,12 +104,24 @@ struct LibraryView: View {
                 }
             }
             .confirmationDialog("删除选中的项目？", isPresented: $confirmDeleteSelection, titleVisibility: .visible) {
-                Button("删除 \(library.selectedCount) 个项目", role: .destructive) {
+                Button(L10n.count("delete_item_count", library.selectedCount), role: .destructive) {
                     library.deleteSelection()
                 }
                 Button("取消", role: .cancel) {}
             } message: {
                 Text("这些文件会从资料库文件夹中删除。")
+            }
+            .confirmationDialog("删除这个项目？", isPresented: Binding(
+                get: { pendingDeleteItem != nil },
+                set: { if !$0 { pendingDeleteItem = nil } }
+            ), titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    if let item = pendingDeleteItem { library.delete(item) }
+                    pendingDeleteItem = nil
+                }
+                Button("取消", role: .cancel) { pendingDeleteItem = nil }
+            } message: {
+                Text("这个文件会从资料库文件夹中删除。")
             }
             .alert("新建文件夹", isPresented: $showCreateFolder) {
                 TextField("文件夹名称", text: $newFolderName)
@@ -92,6 +132,7 @@ struct LibraryView: View {
                     library.createFolder(named: newFolderName)
                     newFolderName = ""
                 }
+                .disabled(!FolderNameValidator.isValid(newFolderName))
             }
             .onAppear {
                 library.refresh()
@@ -241,55 +282,29 @@ struct LibraryView: View {
 
     private func setChromeCompact(_ isCompact: Bool) {
         guard compactChrome != isCompact else { return }
-        withAnimation(.snappy(duration: 0.34)) {
+        withAnimation(.interactiveSpring(response: 0.32, dampingFraction: 0.9, blendDuration: 0.08)) {
             compactChrome = isCompact
         }
+        chromeScrollTracker.reset(keepLastOffset: true)
     }
 
-    private func handleChromeLinkedScroll(_ offset: CGFloat) {
-        guard !library.isSelecting else {
-            lastScrollOffset = offset
-            accumulatedDragDelta = 0
-            return
-        }
-
-        guard let lastOffset = lastScrollOffset else {
-            lastScrollOffset = offset
-            return
-        }
-
-        let delta = offset - lastOffset
-        lastScrollOffset = offset
-        guard abs(delta) > 0.4 else { return }
-        handleChromeDelta(delta)
-    }
-
-    private func handleChromeDelta(_ delta: CGFloat) {
-        guard abs(delta) > 0.35 else { return }
-        if delta.sign != accumulatedDragDelta.sign {
-            accumulatedDragDelta = delta
-        } else {
-            accumulatedDragDelta += delta
-        }
-
-        if accumulatedDragDelta < -18 {
+    private func handleChromePanDelta(_ delta: CGFloat) {
+        switch chromeScrollTracker.update(
+            delta: delta,
+            isInteractionLocked: library.isSelecting,
+            isCompact: compactChrome
+        ) {
+        case .compact:
             setChromeCompact(true)
-            resetChromeDragTracking()
-        } else if accumulatedDragDelta > 26 {
+        case .expand:
             setChromeCompact(false)
-            resetChromeDragTracking()
+        case .none:
+            break
         }
     }
 
-    private func resetChromeDragTracking() {
-        accumulatedDragDelta = 0
-    }
-
-    private func closeOpenDeleteRow() {
-        guard openDeleteRowID != nil else { return }
-        withAnimation(.snappy(duration: 0.24)) {
-            openDeleteRowID = nil
-        }
+    private func handleChromePanEnded() {
+        chromeScrollTracker.reset(keepLastOffset: true)
     }
 
     private var emptyState: some View {
@@ -309,11 +324,6 @@ struct LibraryView: View {
     }
 
     private func open(_ item: LibraryItem) {
-        if openDeleteRowID != nil {
-            closeOpenDeleteRow()
-            return
-        }
-
         if library.isSelecting {
             library.toggleSelection(item)
             return
@@ -332,151 +342,93 @@ struct LibraryView: View {
 }
 
 private struct FileManagerRow: View {
-    private let deleteButtonWidth: CGFloat = 86
-
     let item: LibraryItem
     let isActive: Bool
     let videoMetadata: VideoMetadata?
     let progress: PlaybackProgressRecord?
     let isSelecting: Bool
     let isSelected: Bool
-    let open: () -> Void
     let toggleSelection: () -> Void
     let beginSelection: () -> Void
-    @Binding var openDeleteRowID: URL?
     let delete: () -> Void
-    @State private var horizontalOffset: CGFloat = 0
-
-    private var isDeleteOpen: Bool {
-        openDeleteRowID == item.id
-    }
 
     var body: some View {
-        ZStack(alignment: .trailing) {
-            if !isSelecting {
-                Button(role: .destructive) {
-                    withAnimation(.snappy(duration: 0.24)) {
-                        openDeleteRowID = nil
-                    }
-                    delete()
-                } label: {
-                    ZStack {
-                        Color.red
-                        Image(systemName: "trash")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(.white)
-                    }
-                    .frame(width: deleteButtonWidth)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("删除")
+        rowContent
+            .background(Color(.systemBackground))
+            .onAppear {
+                VideoMetadataStore.shared.loadIfNeeded(for: item.url)
             }
-
-            rowContent
-                .background(Color(.systemBackground))
-                .offset(x: isSelecting ? 0 : horizontalOffset)
-                .gesture(swipeGesture)
-        }
-        .clipped()
-        .onChange(of: isSelecting) { _, newValue in
-            if newValue {
-                openDeleteRowID = nil
-            }
-        }
-        .onChange(of: openDeleteRowID) { _, newValue in
-            if newValue != item.id {
-                withAnimation(.snappy(duration: 0.22)) {
-                    horizontalOffset = 0
-                }
-            }
-        }
-        .onAppear {
-            horizontalOffset = isDeleteOpen ? -deleteButtonWidth : 0
-            VideoMetadataStore.shared.loadIfNeeded(for: item.url)
-        }
-        .overlay(alignment: .bottom) {
-            Divider()
-                .padding(.leading, 76)
-        }
     }
 
     private var rowContent: some View {
-        HStack(spacing: 14) {
-            icon
+        ZStack {
+            Rectangle()
+                .fill(Color(.systemBackground))
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text(item.title)
-                    .font(.body.weight(isActive ? .semibold : .regular))
-                    .foregroundStyle(isActive ? Color.yellow : Color.primary)
-                    .lineLimit(1)
+            HStack(spacing: 14) {
+                icon
 
-                Text(detailText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.title)
+                        .font(.body.weight(isActive ? .semibold : .regular))
+                        .foregroundStyle(isActive ? Color.yellow : Color.primary)
+                        .lineLimit(1)
 
-                if let progress, item.kind == .media, progress.progress > 0, !progress.completed {
-                    ProgressView(value: progress.progress)
-                        .tint(.yellow)
-                        .frame(height: 3)
+                    Text(detailText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+
+                    if let progress, item.kind == .media, progress.progress > 0, !progress.completed {
+                        ProgressView(value: progress.progress)
+                            .tint(.yellow)
+                            .frame(height: 3)
+                    }
+                }
+
+                Spacer(minLength: 0)
+
+                trailingContent
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+        }
+        .frame(maxWidth: .infinity, minHeight: 70, alignment: .leading)
+        .accessibilityLabel(item.title)
+        .accessibilityValue(isActive ? "当前播放" : detailText)
+        .accessibilityHint(item.kind == .folder ? "打开文件夹" : "打开项目")
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+        .contextMenu {
+            if !isSelecting {
+                Button {
+                    beginSelection()
+                } label: {
+                    Label("选择", systemImage: "checkmark.circle")
+                }
+
+                Button(role: .destructive) {
+                    delete()
+                } label: {
+                    Label("删除", systemImage: "trash")
                 }
             }
-
-            Spacer()
-
-            trailingContent
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .frame(minHeight: 70)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if openDeleteRowID != nil {
-                withAnimation(.snappy(duration: 0.24)) {
-                    openDeleteRowID = nil
-                }
+        .accessibilityAction(named: Text("选择")) {
+            if isSelecting {
+                toggleSelection()
             } else {
-                open()
+                beginSelection()
             }
         }
-        .onLongPressGesture(minimumDuration: 0.45, perform: beginSelection)
-    }
-
-    private var swipeGesture: some Gesture {
-        DragGesture(minimumDistance: 12)
-            .onChanged { value in
-                guard !isSelecting else { return }
-                let horizontal = value.translation.width
-                let vertical = value.translation.height
-                guard abs(horizontal) > abs(vertical) * 1.35 else { return }
-                if openDeleteRowID != item.id {
-                    openDeleteRowID = item.id
-                }
-                horizontalOffset = min(0, max(-deleteButtonWidth, horizontal))
-            }
-            .onEnded { value in
-                guard !isSelecting else { return }
-                let horizontal = value.translation.width
-                let predicted = value.predictedEndTranslation.width
-                let shouldOpen = horizontal < -deleteButtonWidth * 0.42 || predicted < -deleteButtonWidth
-                withAnimation(.snappy(duration: 0.26)) {
-                    openDeleteRowID = shouldOpen ? item.id : nil
-                    horizontalOffset = shouldOpen ? -deleteButtonWidth : 0
-                }
-            }
     }
 
     @ViewBuilder
     private var trailingContent: some View {
         if isSelecting {
-            Button(action: toggleSelection) {
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(isSelected ? Color.yellow : Color.secondary)
-                    .frame(width: 38, height: 38)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(isSelected ? "取消选择" : "选择")
+            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(isSelected ? Color.yellow : Color.secondary)
+                .frame(width: 44, height: 44)
         } else {
             if item.kind == .folder {
                 Image(systemName: "chevron.right")
@@ -557,9 +509,9 @@ private struct FileManagerRow: View {
     private var detailText: String {
         switch item.kind {
         case .folder:
-            return "\(item.childCount ?? 0) 个项目"
+            return L10n.itemCount(item.childCount ?? 0)
         case .media, .subtitle, .image, .document, .other:
-            let size = ByteCountFormatter.string(fromByteCount: item.fileSize, countStyle: .file)
+            let size = MediaMetadataFormatter.fileSize(item.fileSize)
             let ext = item.fileExtension.isEmpty ? "文件" : item.fileExtension
             let duration = videoMetadata?.duration.map { "\(formatTime($0)) " } ?? ""
             return "\(duration)\(ext) \(size) \(dateText)"
@@ -567,10 +519,7 @@ private struct FileManagerRow: View {
     }
 
     private var dateText: String {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .short
-        formatter.timeStyle = .none
-        return formatter.string(from: item.modifiedAt)
+        return MediaMetadataFormatter.date(item.modifiedAt)
     }
 
     private func formatTime(_ interval: TimeInterval) -> String {

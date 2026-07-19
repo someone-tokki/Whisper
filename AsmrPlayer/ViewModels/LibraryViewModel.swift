@@ -51,11 +51,11 @@ final class LibraryViewModel: ObservableObject {
     }
 
     var breadcrumbs: String {
-        guard canGoBack else { return "我的 iPhone > Whisper" }
+        guard canGoBack else { return AppStorageLocation.localizedFilesPath }
         let relative = currentDirectory.path.replacingOccurrences(of: rootDirectory.path, with: "")
             .split(separator: "/")
             .joined(separator: " > ")
-        return "我的 iPhone > Whisper > \(relative)"
+        return AppStorageLocation.localizedFilesPath(relativePath: relative)
     }
 
     var mediaItems: [LibraryItem] {
@@ -74,7 +74,7 @@ final class LibraryViewModel: ObservableObject {
             lastRootSignature = directorySignature(for: rootDirectory)
             scheduleSearchIndexRefresh()
         } catch {
-            errorMessage = "无法读取资料库：\(error.localizedDescription)"
+            errorMessage = L10n.format("无法读取资料库：%@", error.localizedDescription)
         }
     }
 
@@ -112,7 +112,7 @@ final class LibraryViewModel: ObservableObject {
     func revealStorageLocation() {
         #if os(iOS)
         guard let filesURL = URL(string: "shareddocuments://") else {
-            errorMessage = "无法打开文件 App，请手动前往“文件 > 我的 iPhone > Whisper”。"
+            errorMessage = L10n.string("无法打开文件 App，请手动前往应用文件夹。")
             return
         }
 
@@ -123,7 +123,7 @@ final class LibraryViewModel: ObservableObject {
             UIApplication.shared.open(filesURL) { [weak self] fallbackSuccess in
                 guard !fallbackSuccess else { return }
                 Task { @MainActor [weak self] in
-                    self?.errorMessage = "无法打开文件 App，请手动前往“文件 > 我的 iPhone > Whisper”。"
+                    self?.errorMessage = L10n.string("无法打开文件 App，请手动前往应用文件夹。")
                 }
             }
         }
@@ -163,7 +163,7 @@ final class LibraryViewModel: ObservableObject {
             try fileManager.createDirectory(at: url, withIntermediateDirectories: true)
             refresh()
         } catch {
-            errorMessage = "新建文件夹失败：\(error.localizedDescription)"
+            errorMessage = L10n.format("新建文件夹失败：%@", error.localizedDescription)
         }
     }
 
@@ -172,7 +172,7 @@ final class LibraryViewModel: ObservableObject {
             try removeItem(at: item.url)
             refresh()
         } catch {
-            errorMessage = "删除失败：\(error.localizedDescription)"
+            errorMessage = L10n.format("删除失败：%@", error.localizedDescription)
         }
     }
 
@@ -237,14 +237,14 @@ final class LibraryViewModel: ObservableObject {
         let urls = selectedItems.map(\.url)
         guard !urls.isEmpty else { return }
         clipboard = LibraryClipboard(operation: .copy, items: urls)
-        setStatusMessage("已复制 \(urls.count) 个项目")
+        setStatusMessage(L10n.count("copied_item_count", urls.count))
     }
 
     func cutSelection() {
         let urls = selectedItems.map(\.url)
         guard !urls.isEmpty else { return }
         clipboard = LibraryClipboard(operation: .cut, items: urls)
-        setStatusMessage("已剪切 \(urls.count) 个项目")
+        setStatusMessage(L10n.count("cut_item_count", urls.count))
     }
 
     func pasteClipboard() {
@@ -255,9 +255,9 @@ final class LibraryViewModel: ObservableObject {
                 self.clipboard = nil
             }
             refresh()
-            setStatusMessage("已粘贴 \(clipboard.items.count) 个项目")
+            setStatusMessage(L10n.count("pasted_item_count", clipboard.items.count))
         } catch {
-            errorMessage = "粘贴失败：\(error.localizedDescription)"
+            errorMessage = L10n.format("粘贴失败：%@", error.localizedDescription)
         }
     }
 
@@ -270,9 +270,9 @@ final class LibraryViewModel: ObservableObject {
             }
             clearSelection()
             refresh()
-            setStatusMessage("已删除 \(urls.count) 个项目")
+            setStatusMessage(L10n.count("deleted_item_count", urls.count))
         } catch {
-            errorMessage = "删除失败：\(error.localizedDescription)"
+            errorMessage = L10n.format("删除失败：%@", error.localizedDescription)
         }
     }
 
@@ -287,7 +287,7 @@ final class LibraryViewModel: ObservableObject {
                 item.kind == .folder || item.kind == .subtitle
             }
         } catch {
-            errorMessage = "无法读取字幕目录：\(error.localizedDescription)"
+            errorMessage = L10n.format("无法读取字幕目录：%@", error.localizedDescription)
             return []
         }
     }
@@ -298,7 +298,7 @@ final class LibraryViewModel: ObservableObject {
                 item.kind == .folder || item.kind == .media
             }
         } catch {
-            errorMessage = "无法读取媒体目录：\(error.localizedDescription)"
+            errorMessage = L10n.format("无法读取媒体目录：%@", error.localizedDescription)
             return []
         }
     }
@@ -320,11 +320,11 @@ final class LibraryViewModel: ObservableObject {
     }
 
     func breadcrumbs(for directory: URL) -> String {
-        guard canGoBack(from: directory) else { return "我的 iPhone > Whisper" }
+        guard canGoBack(from: directory) else { return AppStorageLocation.localizedFilesPath }
         let relative = directory.path.replacingOccurrences(of: rootDirectory.path, with: "")
             .split(separator: "/")
             .joined(separator: " > ")
-        return "我的 iPhone > Whisper > \(relative)"
+        return AppStorageLocation.localizedFilesPath(relativePath: relative)
     }
 
     private func ensureRootDirectory() throws {
@@ -480,7 +480,7 @@ final class LibraryViewModel: ObservableObject {
         if let remembered = subtitleMemoryStore.subtitle(for: mediaURL),
            fileManager.fileExists(atPath: remembered.path) {
             if player.openSubtitle(url: remembered, reportsErrors: false) {
-                player.statusMessage = "自动匹配字幕：\(remembered.lastPathComponent)"
+                player.statusMessage = L10n.format("自动匹配字幕：%@", remembered.lastPathComponent)
                 return
             }
         }
@@ -493,7 +493,7 @@ final class LibraryViewModel: ObservableObject {
         ).prefix(5) {
             if player.openSubtitle(url: match.url, reportsErrors: false) {
                 subtitleMemoryStore.save(subtitle: match.url, for: mediaURL)
-                player.statusMessage = "自动匹配字幕：\(match.url.lastPathComponent)"
+                player.statusMessage = L10n.format("自动匹配字幕：%@", match.url.lastPathComponent)
                 return
             }
         }

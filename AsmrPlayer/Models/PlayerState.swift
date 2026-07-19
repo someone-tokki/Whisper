@@ -11,11 +11,11 @@ enum VideoDisplayMode: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .fit:
-            "适应"
+            L10n.string("适应")
         case .fill:
-            "填充"
+            L10n.string("填充")
         case .crop:
-            "裁剪"
+            L10n.string("裁剪")
         }
     }
 
@@ -23,7 +23,9 @@ enum VideoDisplayMode: String, CaseIterable, Identifiable {
         switch self {
         case .fit:
             .resizeAspect
-        case .fill, .crop:
+        case .fill:
+            .resize
+        case .crop:
             .resizeAspectFill
         }
     }
@@ -39,11 +41,11 @@ enum PlaybackMode: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .repeatOne:
-            "单个循环"
+            L10n.string("单个循环")
         case .repeatAll:
-            "顺序循环"
+            L10n.string("顺序循环")
         case .shuffle:
-            "随机播放"
+            L10n.string("随机播放")
         }
     }
 
@@ -56,6 +58,108 @@ enum PlaybackMode: String, CaseIterable, Identifiable {
         case .shuffle:
             "shuffle"
         }
+    }
+}
+
+enum PlaybackFeedbackFormatter {
+    static func skipText(for seconds: TimeInterval) -> String {
+        String(format: "%+.0fs", seconds)
+    }
+}
+
+enum PlaybackPhase: Equatable {
+    case idle
+    case paused
+    case buffering
+    case playing
+    case failed
+
+    static func resolve(
+        hasCurrentItem: Bool,
+        intendsToPlay: Bool,
+        timeControlStatus: AVPlayer.TimeControlStatus,
+        itemFailed: Bool = false
+    ) -> PlaybackPhase {
+        guard hasCurrentItem else { return .idle }
+        if itemFailed { return .failed }
+        guard intendsToPlay else { return .paused }
+
+        switch timeControlStatus {
+        case .playing:
+            return .playing
+        case .waitingToPlayAtSpecifiedRate, .paused:
+            return .buffering
+        @unknown default:
+            return .buffering
+        }
+    }
+}
+
+enum VideoSeekGestureDecision {
+    static func allowsSeek(hasKnownDuration: Bool) -> Bool {
+        hasKnownDuration
+    }
+}
+
+/// Keeps duration updates monotonic in validity: an unavailable AVFoundation
+/// duration must never erase a duration that is already usable by the UI.
+struct PlaybackDurationTracker {
+    private(set) var duration: TimeInterval = 0
+    private(set) var activeMediaID: UUID?
+
+    var hasKnownDuration: Bool {
+        duration.isFinite && duration > 0
+    }
+
+    @discardableResult
+    mutating func beginMedia() -> UUID {
+        let mediaID = UUID()
+        activeMediaID = mediaID
+        duration = 0
+        return mediaID
+    }
+
+    @discardableResult
+    mutating func accept(_ candidate: TimeInterval, for mediaID: UUID) -> Bool {
+        guard activeMediaID == mediaID, candidate.isFinite, candidate > 0 else { return false }
+        duration = candidate
+        return true
+    }
+
+    mutating func reset() {
+        duration = 0
+        activeMediaID = nil
+    }
+}
+
+/// Shared value semantics for sliders that preview a seek before committing it.
+struct PlaybackScrubState {
+    private(set) var isSeeking = false
+    private(set) var previewTime: TimeInterval = 0
+
+    func displayTime(currentTime: TimeInterval) -> TimeInterval {
+        isSeeking ? previewTime : currentTime
+    }
+
+    mutating func begin(at currentTime: TimeInterval) {
+        isSeeking = true
+        previewTime = currentTime
+    }
+
+    mutating func update(to time: TimeInterval) {
+        isSeeking = true
+        previewTime = time
+    }
+
+    mutating func finish() -> TimeInterval? {
+        guard isSeeking else { return nil }
+        defer { cancel() }
+        return previewTime
+    }
+
+    mutating func cancel() {
+        isSeeking = false
+        previewTime = 0
     }
 }
 
@@ -150,7 +254,7 @@ struct PlaybackQueue {
 }
 
 struct PlayerState {
-    var title = "未选择音频"
+    var title = L10n.string("未选择音频")
     var sourceURL: URL?
     var playbackQueue = PlaybackQueue()
     var playbackMode: PlaybackMode = .repeatAll
@@ -160,6 +264,7 @@ struct PlayerState {
     var duration: TimeInterval = 0
     var currentTime: TimeInterval = 0
     var isPlaying = false
+    var playbackPhase: PlaybackPhase = .idle
     var playbackRate: Float = 1.0
     var volume: Float = 1.0
     var subtitleOffset: TimeInterval = 0
@@ -170,6 +275,15 @@ struct PlayerState {
     var sleepTimerPausedRemaining: TimeInterval?
     var sleepTimerEnd: Date?
     var activeSubtitle: SubtitleCue?
+
+    var hasKnownDuration: Bool {
+        duration.isFinite && duration > 0
+    }
+
+    var remainingPlaybackTime: TimeInterval? {
+        guard hasKnownDuration else { return nil }
+        return max(duration - currentTime, 0)
+    }
 
     var remainingSleepTime: TimeInterval? {
         guard let sleepTimerEnd else { return sleepTimerPausedRemaining }

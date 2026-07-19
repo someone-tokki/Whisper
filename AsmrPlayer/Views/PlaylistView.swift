@@ -1,9 +1,19 @@
 import SwiftUI
 
+enum PlaylistRowMetrics {
+    static let regularHeight: CGFloat = 64
+    static let accessibilityHeight: CGFloat = 88
+
+    static func height(isAccessibilitySize: Bool) -> CGFloat {
+        isAccessibilitySize ? accessibilityHeight : regularHeight
+    }
+}
+
 struct PlaylistView: View {
     @EnvironmentObject private var player: PlayerViewModel
     @EnvironmentObject private var library: LibraryViewModel
     @EnvironmentObject private var playlistStore: PlaylistStore
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Binding var compactChrome: Bool
 
     @State private var selectedPlaylistID: UUID?
@@ -23,18 +33,31 @@ struct PlaylistView: View {
     @State private var showDeleteMedia = false
     @State private var draftName = ""
     @State private var draftNote = ""
-    @State private var lastScrollOffset: CGFloat?
-    @State private var accumulatedScrollDelta: CGFloat = 0
-    @State private var lastDragTranslation: CGFloat = 0
-    @State private var accumulatedDragDelta: CGFloat = 0
+    @State private var chromeScrollTracker = ChromeScrollTracker()
+    @State private var isSwipingRow = false
+    @State private var openSwipeRowID: AnyHashable?
+    @State private var pendingPlaylistDeleteID: UUID?
+    @State private var pendingMediaDeletePath: String?
     private let scrollCoordinateSpaceName = "playlist-scroll"
+
+    private var playlistRowHeight: CGFloat {
+        PlaylistRowMetrics.height(isAccessibilitySize: dynamicTypeSize.isAccessibilitySize)
+    }
 
     var body: some View {
         NavigationStack {
             ZStack(alignment: .bottom) {
                 ScrollView {
-                    VStack(spacing: 0) {
-                        ChromeLinkedScrollOffsetReader(coordinateSpaceName: scrollCoordinateSpaceName)
+                    LazyVStack(spacing: 0) {
+                        ChromeLinkedPanObserver(
+                            onDelta: { delta in
+                                handleChromePanDelta(delta)
+                            },
+                            onEnded: {
+                                handleChromePanEnded()
+                            }
+                        )
+                        .frame(width: 0, height: 0)
 
                         if let playlist = currentPlaylist {
                             detailContent(for: playlist)
@@ -42,12 +65,19 @@ struct PlaylistView: View {
                             listContent
                         }
                     }
-                    .padding(.bottom, compactChrome ? 112 : 178)
+                    .frame(maxWidth: BottomChromeMetrics.maximumContentWidth)
+                    .frame(maxWidth: .infinity)
                 }
+                .contentMargins(
+                    .bottom,
+                    BottomChromeMetrics.stableScrollContentInset(showsMiniPlayer: true),
+                    for: .scrollContent
+                )
                 .coordinateSpace(name: scrollCoordinateSpaceName)
-                .onPreferenceChange(ChromeScrollOffsetPreferenceKey.self, perform: handleChromeLinkedScroll)
-                .simultaneousGesture(chromeLinkedDragGesture)
                 .background(Color(.systemBackground))
+                .onChange(of: compactChrome) { _, _ in
+                    chromeScrollTracker.reset(keepLastOffset: true)
+                }
                 .navigationTitle(currentPlaylist?.name ?? "播放列表")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -114,6 +144,32 @@ struct PlaylistView: View {
                     isSelectingMedia = false
                 }
                 Button("取消", role: .cancel) {}
+            } message: {
+                Text("只会从这个播放列表移除索引，不会删除资料库里的媒体文件。")
+            }
+            .confirmationDialog("删除播放列表？", isPresented: Binding(
+                get: { pendingPlaylistDeleteID != nil },
+                set: { if !$0 { pendingPlaylistDeleteID = nil } }
+            ), titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    if let id = pendingPlaylistDeleteID { playlistStore.deletePlaylist(id: id) }
+                    pendingPlaylistDeleteID = nil
+                }
+                Button("取消", role: .cancel) { pendingPlaylistDeleteID = nil }
+            } message: {
+                Text("只会删除播放列表索引，不会删除资料库里的媒体文件。")
+            }
+            .confirmationDialog("从播放列表移除？", isPresented: Binding(
+                get: { pendingMediaDeletePath != nil },
+                set: { if !$0 { pendingMediaDeletePath = nil } }
+            ), titleVisibility: .visible) {
+                Button("移除", role: .destructive) {
+                    if let playlist = currentPlaylist, let path = pendingMediaDeletePath {
+                        playlistStore.removeMedia(from: playlist.id, paths: [path])
+                    }
+                    pendingMediaDeletePath = nil
+                }
+                Button("取消", role: .cancel) { pendingMediaDeletePath = nil }
             } message: {
                 Text("只会从这个播放列表移除索引，不会删除资料库里的媒体文件。")
             }
@@ -292,7 +348,11 @@ struct PlaylistView: View {
                             beginPlaylistSelection(with: playlist.id)
                         },
                         delete: {
-                            playlistStore.deletePlaylist(id: playlist.id)
+                            pendingPlaylistDeleteID = playlist.id
+                        },
+                        openSwipeRowID: $openSwipeRowID,
+                        onSwipeInteractionChanged: { isActive in
+                            isSwipingRow = isActive
                         }
                     )
                 }
@@ -313,7 +373,7 @@ struct PlaylistView: View {
                 let rows = indexedMediaPaths(mediaPaths)
 
                 ZStack(alignment: .topLeading) {
-                    VStack(spacing: 0) {
+                    LazyVStack(spacing: 0) {
                         ForEach(rows) { row in
                             mediaItemRow(
                                 for: row.path,
@@ -357,83 +417,29 @@ struct PlaylistView: View {
 
     private func setChromeCompact(_ isCompact: Bool) {
         guard compactChrome != isCompact else { return }
-        withAnimation(.snappy(duration: 0.34)) {
+        withAnimation(.interactiveSpring(response: 0.32, dampingFraction: 0.9, blendDuration: 0.08)) {
             compactChrome = isCompact
         }
+        chromeScrollTracker.reset(keepLastOffset: true)
     }
 
-    private var chromeLinkedDragGesture: some Gesture {
-        DragGesture(minimumDistance: 8)
-            .onChanged { value in
-                guard !isSelectingMedia, draggingMediaPath == nil else { return }
-                let horizontal = abs(value.translation.width)
-                let vertical = abs(value.translation.height)
-                guard vertical > horizontal * 1.2 else { return }
-
-                let delta = value.translation.height - lastDragTranslation
-                lastDragTranslation = value.translation.height
-                handleChromeDelta(delta)
-            }
-            .onEnded { value in
-                guard !isSelectingMedia, draggingMediaPath == nil else {
-                    resetChromeDragTracking()
-                    return
-                }
-                let vertical = value.translation.height
-                let horizontal = value.translation.width
-                let predictedVertical = value.predictedEndTranslation.height
-                if abs(vertical) > abs(horizontal) * 1.2 {
-                    if vertical < -18 || predictedVertical < -42 {
-                        setChromeCompact(true)
-                    } else if vertical > 24 || predictedVertical > 54 {
-                        setChromeCompact(false)
-                    }
-                }
-                resetChromeDragTracking()
-            }
-    }
-
-    private func handleChromeLinkedScroll(_ offset: CGFloat) {
-        guard !isSelectingMedia, draggingMediaPath == nil else {
-            lastScrollOffset = offset
-            accumulatedScrollDelta = 0
-            return
-        }
-
-        guard let lastOffset = lastScrollOffset else {
-            lastScrollOffset = offset
-            return
-        }
-
-        let delta = offset - lastOffset
-        lastScrollOffset = offset
-        guard abs(delta) > 0.4 else { return }
-        handleChromeDelta(delta)
-    }
-
-    private func handleChromeDelta(_ delta: CGFloat) {
-        guard abs(delta) > 0.35 else { return }
-        if delta.sign != accumulatedDragDelta.sign {
-            accumulatedDragDelta = delta
-        } else {
-            accumulatedDragDelta += delta
-        }
-
-        if accumulatedDragDelta < -18 {
+    private func handleChromePanDelta(_ delta: CGFloat) {
+        switch chromeScrollTracker.update(
+            delta: delta,
+            isInteractionLocked: isSelectingMedia || draggingMediaPath != nil || isSwipingRow,
+            isCompact: compactChrome
+        ) {
+        case .compact:
             setChromeCompact(true)
-            resetChromeDragTracking(keepLastTranslation: true)
-        } else if accumulatedDragDelta > 26 {
+        case .expand:
             setChromeCompact(false)
-            resetChromeDragTracking(keepLastTranslation: true)
+        case .none:
+            break
         }
     }
 
-    private func resetChromeDragTracking(keepLastTranslation: Bool = false) {
-        if !keepLastTranslation {
-            lastDragTranslation = 0
-        }
-        accumulatedDragDelta = 0
-        accumulatedScrollDelta = 0
+    private func handleChromePanEnded() {
+        chromeScrollTracker.reset(keepLastOffset: true)
     }
 
     private func createPlaylist() {
@@ -536,7 +542,7 @@ struct PlaylistView: View {
 
     private func dragInsertionIndex(totalCount: Int, translation: CGFloat) -> Int {
         let visibleCount = max(totalCount - 1, 0)
-        let rawStep = translation / PlaylistItemRow.rowHeight
+        let rawStep = translation / playlistRowHeight
         let step: Int
         if rawStep >= 0 {
             step = Int(floor(rawStep + 0.35))
@@ -560,6 +566,8 @@ struct PlaylistView: View {
             isActive: isActive(url),
             isSelecting: isSelectingMedia,
             isSelected: selectedMediaPaths.contains(path),
+            rowHeight: playlistRowHeight,
+            totalCount: totalCount,
             open: {
                 if isSelectingMedia {
                     toggleMediaSelection(path)
@@ -571,8 +579,9 @@ struct PlaylistView: View {
                 toggleMediaSelection(path)
             },
             remove: {
-                playlistStore.removeMedia(from: playlist.id, paths: [path])
+                pendingMediaDeletePath = path
             },
+            openSwipeRowID: $openSwipeRowID,
             dragState: MediaDragState(
                 draggingPath: $draggingMediaPath,
                 translation: $draggingMediaTranslation,
@@ -580,6 +589,9 @@ struct PlaylistView: View {
             ),
             commitReorder: { finalTranslation in
                 commitMediaReorder(in: playlist, finalTranslation: finalTranslation)
+            },
+            onSwipeInteractionChanged: { isActive in
+                isSwipingRow = isActive
             }
         )
         .opacity(draggingMediaPath == path ? 0.01 : 1)
@@ -597,11 +609,11 @@ struct PlaylistView: View {
         let targetIndex = dragTargetIndex(totalCount: totalCount)
 
         if targetIndex > dragStartIndex, index > dragStartIndex, index <= targetIndex {
-            return -PlaylistItemRow.rowHeight
+            return -playlistRowHeight
         }
 
         if targetIndex < dragStartIndex, index >= targetIndex, index < dragStartIndex {
-            return PlaylistItemRow.rowHeight
+            return playlistRowHeight
         }
 
         return 0
@@ -622,18 +634,22 @@ struct PlaylistView: View {
             isActive: isActive(url),
             isSelecting: true,
             isSelected: selectedMediaPaths.contains(path),
+            rowHeight: playlistRowHeight,
+            totalCount: currentPlaylist.map { displayedMediaPaths(for: $0).count } ?? 0,
             open: {},
             toggleSelection: {},
             remove: {},
+            openSwipeRowID: .constant(nil),
             dragState: MediaDragState(
                 draggingPath: $draggingMediaPath,
                 translation: $draggingMediaTranslation,
                 startIndex: $dragStartIndex
             ),
-            commitReorder: { _ in }
+            commitReorder: { _ in },
+            onSwipeInteractionChanged: { _ in }
         )
-        .frame(height: PlaylistItemRow.rowHeight)
-        .offset(y: CGFloat(dragStartIndex) * PlaylistItemRow.rowHeight + draggingMediaTranslation)
+        .frame(height: playlistRowHeight)
+        .offset(y: CGFloat(dragStartIndex) * playlistRowHeight + draggingMediaTranslation)
         .shadow(color: Color.black.opacity(0.18), radius: 14, x: 0, y: 6)
     }
 
@@ -679,8 +695,6 @@ struct PlaylistView: View {
 }
 
 private struct PlaylistSummaryRow: View {
-    private let deleteButtonWidth: CGFloat = 86
-
     let playlist: Playlist
     let isSelecting: Bool
     let isSelected: Bool
@@ -688,45 +702,34 @@ private struct PlaylistSummaryRow: View {
     let toggleSelection: () -> Void
     let beginSelection: () -> Void
     let delete: () -> Void
-    @State private var horizontalOffset: CGFloat = 0
+    @Binding var openSwipeRowID: AnyHashable?
+    let onSwipeInteractionChanged: (Bool) -> Void
 
     var body: some View {
-        ZStack(alignment: .trailing) {
-            if !isSelecting {
-                Button(role: .destructive) {
-                    withAnimation(.snappy(duration: 0.24)) {
-                        horizontalOffset = 0
-                    }
-                    delete()
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: deleteButtonWidth)
-                        .frame(maxHeight: .infinity)
-                        .background(Color.red)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("删除播放列表")
-            }
-
+        SwipeActionRow(
+            id: AnyHashable(playlist.id),
+            isEnabled: !isSelecting,
+            actionLabel: "删除",
+            openRowID: $openSwipeRowID,
+            delete: delete,
+            onInteractionChanged: onSwipeInteractionChanged
+        ) {
             rowContent
                 .background(Color(.systemBackground))
-                .offset(x: isSelecting ? 0 : horizontalOffset)
-                .gesture(swipeGesture)
-        }
-        .clipped()
-        .onChange(of: isSelecting) { _, newValue in
-            if newValue {
-                horizontalOffset = 0
-            }
         }
         .overlay(alignment: .bottom) {
-            Divider().padding(.leading, 78)
+            Rectangle()
+                .fill(Color(uiColor: .separator))
+                .frame(height: 1 / UIScreen.main.scale)
+                .padding(.leading, 78)
+                .allowsHitTesting(false)
         }
     }
 
     private var rowContent: some View {
+        Button {
+            open()
+        } label: {
         HStack(spacing: 14) {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .fill(Color.yellow.opacity(0.18))
@@ -750,13 +753,10 @@ private struct PlaylistSummaryRow: View {
             Spacer()
 
             if isSelecting {
-                Button(action: toggleSelection) {
-                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(isSelected ? Color.yellow : Color.secondary)
-                        .frame(width: 38, height: 38)
-                }
-                .buttonStyle(.plain)
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(isSelected ? Color.yellow : Color.secondary)
+                    .frame(width: 44, height: 44)
             } else {
                 Text("\(playlist.itemCount)")
                     .font(.caption.monospacedDigit())
@@ -768,37 +768,34 @@ private struct PlaylistSummaryRow: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
+        }
         .contentShape(Rectangle())
-        .onTapGesture {
-            if horizontalOffset < 0 {
-                withAnimation(.snappy(duration: 0.24)) {
-                    horizontalOffset = 0
+        .buttonStyle(.plain)
+        .accessibilityLabel(playlist.name)
+        .accessibilityValue(isSelecting ? (isSelected ? "已选择" : "未选择") : L10n.mediaCount(playlist.itemCount))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .contextMenu {
+            if !isSelecting {
+                Button {
+                    beginSelection()
+                } label: {
+                    Label("选择", systemImage: "checkmark.circle")
                 }
-            } else {
-                open()
+
+                Button(role: .destructive) {
+                    delete()
+                } label: {
+                    Label("删除", systemImage: "trash")
+                }
             }
         }
-        .onLongPressGesture(minimumDuration: 0.45, perform: beginSelection)
-    }
-
-    private var swipeGesture: some Gesture {
-        DragGesture(minimumDistance: 12)
-            .onChanged { value in
-                guard !isSelecting else { return }
-                let horizontal = value.translation.width
-                let vertical = value.translation.height
-                guard abs(horizontal) > abs(vertical) else { return }
-                horizontalOffset = min(0, max(-deleteButtonWidth, horizontal))
+        .accessibilityAction(named: Text("选择")) {
+            if isSelecting {
+                toggleSelection()
+            } else {
+                beginSelection()
             }
-            .onEnded { value in
-                guard !isSelecting else { return }
-                let horizontal = value.translation.width
-                let predicted = value.predictedEndTranslation.width
-                let shouldOpen = horizontal < -deleteButtonWidth * 0.42 || predicted < -deleteButtonWidth
-                withAnimation(.snappy(duration: 0.26)) {
-                    horizontalOffset = shouldOpen ? -deleteButtonWidth : 0
-                }
-            }
+        }
     }
 }
 
@@ -814,7 +811,7 @@ private struct PlaylistDetailHeader: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Text("\(playlist.itemCount) 个媒体")
+            Text(L10n.mediaCount(playlist.itemCount))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
@@ -825,45 +822,34 @@ private struct PlaylistDetailHeader: View {
 }
 
 private struct PlaylistItemRow: View {
-    static let rowHeight: CGFloat = 64
-    private let deleteButtonWidth: CGFloat = 86
-    private let reorderThreshold: CGFloat = 56
-
     let url: URL
     let index: Int
     let isActive: Bool
     let isSelecting: Bool
     let isSelected: Bool
+    let rowHeight: CGFloat
+    let totalCount: Int
     let open: () -> Void
     let toggleSelection: () -> Void
     let remove: () -> Void
+    @Binding var openSwipeRowID: AnyHashable?
     let dragState: MediaDragState
     let commitReorder: (CGFloat) -> Void
-    @State private var horizontalOffset: CGFloat = 0
+    let onSwipeInteractionChanged: (Bool) -> Void
 
     var body: some View {
-        ZStack(alignment: .trailing) {
-            if !isSelecting, horizontalOffset < -0.5 {
-                Button(role: .destructive) {
-                    withAnimation(.snappy(duration: 0.24)) {
-                        horizontalOffset = 0
-                    }
-                    remove()
-                } label: {
-                    Image(systemName: "trash")
-                        .foregroundStyle(.white)
-                        .frame(width: deleteButtonWidth, height: Self.rowHeight)
-                        .background(Color.red)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("移除")
-            }
-
+        SwipeActionRow(
+            id: AnyHashable(url.standardizedFileURL.path),
+            isEnabled: !isSelecting,
+            actionLabel: "移除",
+            openRowID: $openSwipeRowID,
+            delete: remove,
+            onInteractionChanged: onSwipeInteractionChanged
+        ) {
             interactionContent
         }
         .onChange(of: isSelecting) { _, newValue in
             if newValue {
-                horizontalOffset = 0
                 dragState.draggingPath = nil
                 dragState.translation = 0
                 dragState.startIndex = 0
@@ -871,10 +857,26 @@ private struct PlaylistItemRow: View {
         }
         .scaleEffect(isDraggedRow ? 1.02 : 1)
         .shadow(color: isDraggedRow ? Color.black.opacity(0.12) : Color.clear, radius: 10, x: 0, y: 4)
-        .frame(height: Self.rowHeight)
+        .frame(height: rowHeight)
         .clipped()
         .overlay(alignment: .bottom) {
-            Divider().padding(.leading, 72)
+            Rectangle()
+                .fill(Color(uiColor: .separator))
+                .frame(height: 1 / UIScreen.main.scale)
+                .padding(.leading, 72)
+                .allowsHitTesting(false)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(MediaLibrary.displayName(for: url))
+        .accessibilityValue(accessibilityValue)
+        .accessibilityAddTraits(isActive || isSelected ? .isSelected : [])
+        .accessibilityActions {
+            if isSelecting, index > 0 {
+                Button("上移") { move(by: -1) }
+            }
+            if isSelecting, index < totalCount - 1 {
+                Button("下移") { move(by: 1) }
+            }
         }
     }
 
@@ -883,18 +885,18 @@ private struct PlaylistItemRow: View {
         if isSelecting {
             rowContent
                 .background(Color(.systemBackground))
-                .offset(x: 0)
                 .highPriorityGesture(reorderGesture)
         } else {
             rowContent
                 .background(Color(.systemBackground))
-                .offset(x: horizontalOffset)
-                .gesture(swipeGesture)
         }
     }
 
     private var rowContent: some View {
-        HStack(spacing: 14) {
+        Button {
+            if isSelecting { toggleSelection() } else { open() }
+        } label: {
+            HStack(spacing: 14) {
             ZStack {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(isActive ? Color.yellow.opacity(0.16) : Color.secondary.opacity(0.12))
@@ -923,53 +925,22 @@ private struct PlaylistItemRow: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 24, height: 38)
 
-                Button(action: toggleSelection) {
-                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(isSelected ? Color.yellow : Color.secondary)
-                        .frame(width: 38, height: 38)
-                }
-                .buttonStyle(.plain)
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(isSelected ? Color.yellow : Color.secondary)
+                    .frame(width: 44, height: 44)
             } else {
                 Text(String(format: "%02d", index + 1))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            if isSelecting {
-                toggleSelection()
-            } else if horizontalOffset < 0 {
-                withAnimation(.snappy(duration: 0.24)) {
-                    horizontalOffset = 0
-                }
-            } else {
-                open()
-            }
-        }
-    }
-
-    private var swipeGesture: some Gesture {
-        DragGesture(minimumDistance: 12)
-            .onChanged { value in
-                guard !isSelecting else { return }
-                let horizontal = value.translation.width
-                let vertical = value.translation.height
-                guard abs(horizontal) > abs(vertical) else { return }
-                horizontalOffset = min(0, max(-deleteButtonWidth, horizontal))
-            }
-            .onEnded { value in
-                guard !isSelecting else { return }
-                let shouldOpen = value.translation.width < -deleteButtonWidth * 0.42
-                    || value.predictedEndTranslation.width < -deleteButtonWidth
-                withAnimation(.snappy(duration: 0.26)) {
-                    horizontalOffset = shouldOpen ? -deleteButtonWidth : 0
-                }
-            }
+        .buttonStyle(.plain)
     }
 
     private var reorderGesture: some Gesture {
@@ -1000,6 +971,23 @@ private struct PlaylistItemRow: View {
 
     private var isDraggedRow: Bool {
         dragState.draggingPath == url.standardizedFileURL.path
+    }
+
+    private func move(by direction: Int) {
+        guard isSelecting else { return }
+        guard index + direction >= 0 else { return }
+        // The visual drag path remains the source of truth for persisted ordering.
+        dragState.draggingPath = url.standardizedFileURL.path
+        dragState.startIndex = index
+        dragState.translation = CGFloat(direction) * rowHeight
+        commitReorder(dragState.translation)
+    }
+
+    private var accessibilityValue: String {
+        var values = [L10n.format("第 %d 项", index + 1), MediaLibrary.isVideo(url) ? L10n.string("视频") : L10n.string("音频")]
+        if isActive { values.append("当前播放") }
+        if isSelecting, isSelected { values.append("已选择") }
+        return values.joined(separator: "，")
     }
 }
 
@@ -1048,6 +1036,7 @@ private struct PlaylistEditorSheet: View {
 }
 
 private struct AddMediaSheet: View {
+    @Environment(\.dismiss) private var dismiss
     let playlist: Playlist
     let library: LibraryViewModel
     @Binding var selectedPaths: Set<String>
@@ -1068,10 +1057,19 @@ private struct AddMediaSheet: View {
     }
 
     var body: some View {
+        let items = library.mediaBrowserItems(in: currentDirectory)
         NavigationStack {
             ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(library.mediaBrowserItems(in: currentDirectory)) { item in
+                if items.isEmpty {
+                    ContentUnavailableView(
+                        "这个文件夹没有媒体",
+                        systemImage: "music.note.list",
+                        description: Text("返回上级文件夹，或先把音频和视频导入资料库。")
+                    )
+                    .frame(maxWidth: .infinity, minHeight: 320)
+                } else {
+                    LazyVStack(spacing: 0) {
+                    ForEach(items) { item in
                         Button {
                             if item.kind == .folder {
                                 currentDirectory = item.url
@@ -1105,21 +1103,33 @@ private struct AddMediaSheet: View {
                         }
                         .buttonStyle(.plain)
                         .overlay(alignment: .bottom) {
-                            Divider().padding(.leading, 58)
+                            Rectangle()
+                                .fill(Color(uiColor: .separator))
+                                .frame(height: 1 / UIScreen.main.scale)
+                                .padding(.leading, 58)
+                                .allowsHitTesting(false)
                         }
+                    }
                     }
                 }
             }
-            .navigationTitle("添加到 \(playlist.name)")
+            .navigationTitle(L10n.format("添加到 %@", playlist.name))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItemGroup(placement: .topBarLeading) {
+                    Button("取消", role: .cancel) {
+                        selectedPaths.removeAll()
+                        dismiss()
+                    }
                     if library.canGoBack(from: currentDirectory) {
                         Button {
                             currentDirectory = library.parentDirectory(of: currentDirectory)
                         } label: {
                             Image(systemName: "chevron.left")
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
+                        .accessibilityLabel("返回上级")
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {

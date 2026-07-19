@@ -133,17 +133,17 @@ final class PictureInPictureService: NSObject, ObservableObject {
 
     private func startVideoPiP() {
         guard isSupported else {
-            reportError("当前设备不支持画中画。")
+            reportError(L10n.string("当前设备不支持画中画。"))
             reset()
             return
         }
         guard let videoPlayerLayer else {
-            reportError("视频画中画暂时不可用，请先打开全屏视频播放器。")
+            reportError(L10n.string("视频画中画暂时不可用，请先打开全屏视频播放器。"))
             reset()
             return
         }
         guard videoPlayerLayer.player != nil else {
-            reportError("视频画中画暂时不可用，请先打开全屏视频播放器。")
+            reportError(L10n.string("视频画中画暂时不可用，请先打开全屏视频播放器。"))
             reset()
             return
         }
@@ -155,7 +155,7 @@ final class PictureInPictureService: NSObject, ObservableObject {
         activeKind = .video
 
         guard let nextController else {
-            reportError("系统暂时不能开启视频画中画，请确认视频正在播放且画面已显示。")
+            reportError(L10n.string("系统暂时不能开启视频画中画，请确认视频正在播放且画面已显示。"))
             reset()
             return
         }
@@ -165,7 +165,7 @@ final class PictureInPictureService: NSObject, ObservableObject {
 
     private func startAudioSubtitlePiP(state: PlayerState) {
         guard isSupported else {
-            reportError("当前设备不支持画中画。")
+            reportError(L10n.string("当前设备不支持画中画。"))
             reset()
             return
         }
@@ -537,7 +537,7 @@ extension PictureInPictureService: @preconcurrency AVPictureInPictureControllerD
         failedToStartPictureInPictureWithError error: Error
     ) {
         let nsError = error as NSError
-        reportError("无法开启画中画：\(error.localizedDescription)（\(nsError.domain) \(nsError.code)）")
+        reportError(L10n.format("无法开启画中画：%@（%@ %d）", error.localizedDescription, nsError.domain, nsError.code))
         DispatchQueue.main.async { [weak self] in
             guard self?.controller === pictureInPictureController else { return }
             self?.reset()

@@ -63,7 +63,7 @@ final class PlaylistStore: ObservableObject {
         guard !ids.isEmpty else { return }
         playlists.removeAll { ids.contains($0.id) }
         save()
-        setStatusMessage("已删除 \(ids.count) 个播放列表")
+        setStatusMessage(L10n.count("deleted_playlist_count", ids.count))
     }
 
     func addMedia(to playlistID: UUID, urls: [URL]) {
@@ -77,7 +77,7 @@ final class PlaylistStore: ObservableObject {
         playlists[index].itemPaths.append(contentsOf: additions)
         playlists[index].updatedAt = .now
         save()
-        setStatusMessage("已添加 \(additions.count) 个媒体")
+        setStatusMessage(L10n.count("added_media_count", additions.count))
     }
 
     func appendMedia(to playlistID: UUID, urls: [URL]) {
@@ -96,7 +96,7 @@ final class PlaylistStore: ObservableObject {
         playlists[index].itemPaths.removeAll { paths.contains($0) }
         playlists[index].updatedAt = .now
         save()
-        setStatusMessage("已从播放列表移除 \(paths.count) 个媒体")
+        setStatusMessage(L10n.count("removed_media_count", paths.count))
     }
 
     func replaceMedia(in playlistID: UUID, with urls: [URL]) {
@@ -159,7 +159,7 @@ final class PlaylistStore: ObservableObject {
         playlists[playlistIndex].itemPaths = deduplicated(itemPaths)
         playlists[playlistIndex].updatedAt = .now
         save()
-        setStatusMessage("已添加 \(additions.count) 个媒体")
+        setStatusMessage(L10n.count("added_media_count", additions.count))
     }
 
     private func uniquePlaylistName(for name: String, excluding excludedID: UUID? = nil) -> String {
@@ -192,7 +192,7 @@ final class PlaylistStore: ObservableObject {
             playlists = try JSONDecoder().decode([Playlist].self, from: data)
         } catch {
             playlists = []
-            errorMessage = "无法读取播放列表：\(error.localizedDescription)"
+            errorMessage = L10n.format("无法读取播放列表：%@", error.localizedDescription)
         }
     }
 
@@ -202,7 +202,7 @@ final class PlaylistStore: ObservableObject {
             try AppStorageLocation.ensureDirectory(for: storageURL)
             try data.write(to: storageURL, options: [.atomic])
         } catch {
-            errorMessage = "无法保存播放列表：\(error.localizedDescription)"
+            errorMessage = L10n.format("无法保存播放列表：%@", error.localizedDescription)
         }
     }
 

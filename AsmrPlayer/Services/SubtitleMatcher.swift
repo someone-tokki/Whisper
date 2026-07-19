@@ -79,9 +79,9 @@ enum SubtitleMatcher {
     }
 
     private static func reason(for score: Int) -> String {
-        if score >= 100 { return "同名或同作品编号" }
-        if score >= 80 { return "文件名高度相似" }
-        return "文件名相似"
+        if score >= 100 { return L10n.string("同名或同作品编号") }
+        if score >= 80 { return L10n.string("文件名高度相似") }
+        return L10n.string("文件名相似")
     }
 
     private static func fingerprint(_ name: String) -> Fingerprint {
