@@ -87,9 +87,7 @@ struct SwipeActionRow<Content: View>: View {
             .allowsHitTesting(dragState.offset < -1)
             .accessibilityHidden(dragState.offset >= -1)
 
-            content()
-                .offset(x: dragState.offset)
-                .simultaneousGesture(swipeGesture)
+            foregroundContent
         }
         .clipped()
         .accessibilityAction(named: Text(actionLabel)) {
@@ -102,6 +100,18 @@ struct SwipeActionRow<Content: View>: View {
         .onChange(of: openRowID) { _, openID in
             guard openID != id else { return }
             close(clearSharedState: false)
+        }
+    }
+
+    @ViewBuilder
+    private var foregroundContent: some View {
+        if isEnabled {
+            content()
+                .offset(x: dragState.offset)
+                .simultaneousGesture(swipeGesture)
+        } else {
+            content()
+                .offset(x: dragState.offset)
         }
     }
 

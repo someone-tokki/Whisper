@@ -107,6 +107,8 @@ struct AudioPictureInPictureHostView: UIViewRepresentable {
 }
 
 struct VideoInteractionCaptureView: UIViewRepresentable {
+    var excludedTopHeight: CGFloat = 0
+    var excludedBottomHeight: CGFloat = 0
     var onSingleTap: () -> Void
     var onLeftDoubleTap: () -> Void
     var onRightDoubleTap: () -> Void
@@ -123,9 +125,11 @@ struct VideoInteractionCaptureView: UIViewRepresentable {
         )
     }
 
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
+    func makeUIView(context: Context) -> InteractionCaptureUIView {
+        let view = InteractionCaptureUIView()
         view.backgroundColor = .clear
+        view.excludedTopHeight = excludedTopHeight
+        view.excludedBottomHeight = excludedBottomHeight
 
         let singleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleSingleTap(_:)))
         singleTap.numberOfTapsRequired = 1
@@ -138,7 +142,11 @@ struct VideoInteractionCaptureView: UIViewRepresentable {
         let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handlePan(_:)))
         pan.minimumNumberOfTouches = 1
         pan.maximumNumberOfTouches = 1
-        pan.cancelsTouchesInView = true
+        // This recognizer lives under the controls. It must never cancel a
+        // UISlider/Button touch if UIKit delivers both recognizers the event.
+        pan.cancelsTouchesInView = false
+        pan.delaysTouchesBegan = false
+        pan.delaysTouchesEnded = false
         pan.delegate = context.coordinator
 
         singleTap.require(toFail: doubleTap)
@@ -148,12 +156,26 @@ struct VideoInteractionCaptureView: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ uiView: UIView, context: Context) {
+    func updateUIView(_ uiView: InteractionCaptureUIView, context: Context) {
+        uiView.excludedTopHeight = excludedTopHeight
+        uiView.excludedBottomHeight = excludedBottomHeight
         context.coordinator.onSingleTap = onSingleTap
         context.coordinator.onLeftDoubleTap = onLeftDoubleTap
         context.coordinator.onRightDoubleTap = onRightDoubleTap
         context.coordinator.onPanChanged = onPanChanged
         context.coordinator.onPanEnded = onPanEnded
+    }
+
+    final class InteractionCaptureUIView: UIView {
+        var excludedTopHeight: CGFloat = 0
+        var excludedBottomHeight: CGFloat = 0
+
+        override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+            guard super.point(inside: point, with: event) else { return false }
+            guard point.y >= excludedTopHeight else { return false }
+            guard point.y <= bounds.height - excludedBottomHeight else { return false }
+            return true
+        }
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {

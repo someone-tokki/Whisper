@@ -1,8 +1,8 @@
 import SwiftUI
+import UIKit
 
 struct PlayerControlsView: View {
     @EnvironmentObject private var player: PlayerViewModel
-    @State private var scrubState = PlaybackScrubState()
     @State private var showMoreControls = false
 
     var body: some View {
@@ -17,41 +17,27 @@ struct PlayerControlsView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
-        .onChange(of: player.state.sourceURL) { _, _ in
-            scrubState.cancel()
-        }
-        .onChange(of: player.state.hasKnownDuration) { _, hasKnownDuration in
-            if !hasKnownDuration {
-                scrubState.cancel()
-            }
-        }
-        .onChange(of: player.state.playbackPhase) { _, _ in
-            scrubState.cancel()
-        }
-        .onDisappear {
-            scrubState.cancel()
-        }
     }
 
     private var progressControl: some View {
         VStack(spacing: 7) {
             if player.state.hasKnownDuration {
-                Slider(
-                    value: Binding(
-                        get: { scrubState.displayTime(currentTime: player.state.currentTime) },
-                        set: { scrubState.update(to: $0) }
+                PlaybackProgressSlider(
+                    progress: playbackProgress,
+                    minimumTrackTintColor: .systemYellow,
+                    feedback: .init(
+                        duration: player.state.duration,
+                        currentTime: player.state.currentTime
                     ),
-                    in: 0...player.state.duration,
-                    onEditingChanged: { editing in
-                        if editing {
-                            if !scrubState.isSeeking {
-                                scrubState.begin(at: player.state.currentTime)
-                            }
-                        } else if let target = scrubState.finish() {
-                            player.seek(to: target)
-                        }
+                    onEditingBegan: {},
+                    onProgressChanged: { _ in },
+                    onEditingEnded: { shouldCommit, progress in
+                        guard shouldCommit else { return }
+                        let target = playbackTarget(for: progress)
+                        player.seek(to: target)
                     }
                 )
+                .frame(height: 44)
 
                 HStack {
                     Text(player.formattedTime(player.state.currentTime))
@@ -74,6 +60,16 @@ struct PlayerControlsView: View {
                 .foregroundStyle(.secondary)
             }
         }
+    }
+
+    private var playbackProgress: Double {
+        guard player.state.duration.isFinite, player.state.duration > 0 else { return 0 }
+        return min(max(player.state.currentTime / player.state.duration, 0), 1)
+    }
+
+    private func playbackTarget(for progress: Double) -> TimeInterval {
+        let safeProgress = progress.isFinite ? min(max(progress, 0), 1) : 0
+        return safeProgress * player.state.duration
     }
 
     private var transportControls: some View {
@@ -252,6 +248,320 @@ struct PlayerControlsView: View {
         }
         .buttonStyle(.plain)
         .disabled(!isEnabled)
+    }
+}
+
+/// A stable UIKit-backed scrubber. While a touch is active, SwiftUI state
+/// updates never write back into UISlider and therefore cannot interrupt its
+/// tracking lifecycle.
+struct PlaybackProgressSlider: UIViewRepresentable {
+    let progress: Double
+    let minimumTrackTintColor: UIColor
+    var feedback: Feedback?
+    let onEditingBegan: () -> Void
+    let onProgressChanged: (Double) -> Void
+    let onEditingEnded: (_ shouldCommit: Bool, _ progress: Double) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(
+            onEditingBegan: onEditingBegan,
+            onProgressChanged: onProgressChanged,
+            onEditingEnded: onEditingEnded,
+            feedback: feedback
+        )
+    }
+
+    func makeUIView(context: Context) -> UISlider {
+        let slider = PlaybackTrackingSlider(frame: .zero)
+        slider.minimumValue = 0
+        slider.maximumValue = 1
+        slider.isContinuous = true
+        slider.minimumTrackTintColor = minimumTrackTintColor
+        slider.addTarget(context.coordinator, action: #selector(Coordinator.touchDown(_:)), for: .touchDown)
+        slider.addTarget(context.coordinator, action: #selector(Coordinator.valueChanged(_:)), for: .valueChanged)
+        slider.onTrackingFinished = { [weak coordinator = context.coordinator] slider, shouldCommit in
+            coordinator?.trackingFinished(slider, shouldCommit: shouldCommit)
+        }
+        slider.onRemovedFromWindow = {
+            PlaybackSeekFeedbackOverlay.dismiss()
+        }
+        return slider
+    }
+
+    func updateUIView(_ slider: UISlider, context: Context) {
+        context.coordinator.onEditingBegan = onEditingBegan
+        context.coordinator.onProgressChanged = onProgressChanged
+        context.coordinator.onEditingEnded = onEditingEnded
+        context.coordinator.feedback = feedback
+        slider.minimumTrackTintColor = minimumTrackTintColor
+
+        guard !slider.isTracking else { return }
+        let safeProgress = progress.isFinite ? min(max(progress, 0), 1) : 0
+        slider.setValue(Float(safeProgress), animated: false)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var onEditingBegan: () -> Void
+        var onProgressChanged: (Double) -> Void
+        var onEditingEnded: (_ shouldCommit: Bool, _ progress: Double) -> Void
+        var feedback: Feedback?
+        private var isEditing = false
+        private var feedbackDuration: TimeInterval = 0
+        private var feedbackStartTime: TimeInterval = 0
+        private weak var feedbackWindow: UIWindow?
+
+        init(
+            onEditingBegan: @escaping () -> Void,
+            onProgressChanged: @escaping (Double) -> Void,
+            onEditingEnded: @escaping (_ shouldCommit: Bool, _ progress: Double) -> Void,
+            feedback: Feedback?
+        ) {
+            self.onEditingBegan = onEditingBegan
+            self.onProgressChanged = onProgressChanged
+            self.onEditingEnded = onEditingEnded
+            self.feedback = feedback
+        }
+
+        @objc func touchDown(_ slider: UISlider) {
+            beginEditingIfNeeded(slider: slider)
+        }
+
+        @objc func valueChanged(_ slider: UISlider) {
+            beginEditingIfNeeded(slider: slider)
+            updateFeedback(progress: Double(slider.value))
+            onProgressChanged(Double(slider.value))
+        }
+
+        func trackingFinished(_ slider: UISlider, shouldCommit: Bool) {
+            guard isEditing else { return }
+            onProgressChanged(Double(slider.value))
+            finishEditing(shouldCommit: shouldCommit, progress: Double(slider.value))
+        }
+
+        private func beginEditingIfNeeded(slider: UISlider) {
+            guard !isEditing else { return }
+            isEditing = true
+            if let feedback {
+                feedbackDuration = feedback.duration
+                feedbackStartTime = feedback.currentTime
+                feedbackWindow = slider.window
+                updateFeedback(progress: Double(slider.value))
+            }
+            onEditingBegan()
+        }
+
+        private func finishEditing(shouldCommit: Bool, progress: Double) {
+            guard isEditing else { return }
+            isEditing = false
+            dismissFeedback()
+            onEditingEnded(shouldCommit, progress)
+        }
+
+        private func updateFeedback(progress: Double) {
+            guard feedbackDuration.isFinite,
+                  feedbackDuration > 0,
+                  let feedbackWindow else { return }
+            let safeProgress = progress.isFinite ? min(max(progress, 0), 1) : 0
+            let target = safeProgress * feedbackDuration
+            PlaybackSeekFeedbackOverlay.show(
+                in: feedbackWindow,
+                target: target,
+                duration: feedbackDuration,
+                delta: target - feedbackStartTime
+            )
+        }
+
+        private func dismissFeedback() {
+            if let feedbackWindow {
+                PlaybackSeekFeedbackOverlay.dismiss(in: feedbackWindow, after: 0.55)
+            }
+            feedbackWindow = nil
+            feedbackDuration = 0
+            feedbackStartTime = 0
+        }
+    }
+
+    struct Feedback {
+        let duration: TimeInterval
+        let currentTime: TimeInterval
+    }
+}
+
+/// UISlider's control events can be swallowed when another recognizer or a
+/// system interruption ends the touch. Tracking callbacks are the lifecycle
+/// source of truth and `didMoveToWindow` removes any orphaned feedback view.
+private final class PlaybackTrackingSlider: UISlider {
+    var onTrackingFinished: ((_ slider: UISlider, _ shouldCommit: Bool) -> Void)?
+    var onRemovedFromWindow: (() -> Void)?
+
+    override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+        super.endTracking(touch, with: event)
+        onTrackingFinished?(self, true)
+    }
+
+    override func cancelTracking(with event: UIEvent?) {
+        super.cancelTracking(with: event)
+        onTrackingFinished?(self, false)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            onTrackingFinished?(self, false)
+            onRemovedFromWindow?()
+        }
+    }
+}
+
+@MainActor
+enum PlaybackSeekFeedbackOverlay {
+    private static let viewTag = 0x5748534B
+
+    static func show(
+        in window: UIWindow? = nil,
+        target: TimeInterval,
+        duration: TimeInterval,
+        delta: TimeInterval
+    ) {
+        guard let window = window ?? activeWindow else { return }
+        let feedbackView: PlaybackSliderFeedbackView
+        if let existing = window.viewWithTag(viewTag) as? PlaybackSliderFeedbackView {
+            feedbackView = existing
+        } else {
+            feedbackView = PlaybackSliderFeedbackView()
+            feedbackView.tag = viewTag
+            feedbackView.translatesAutoresizingMaskIntoConstraints = false
+            feedbackView.isUserInteractionEnabled = false
+            window.addSubview(feedbackView)
+            NSLayoutConstraint.activate([
+                feedbackView.centerXAnchor.constraint(equalTo: window.centerXAnchor),
+                feedbackView.centerYAnchor.constraint(equalTo: window.centerYAnchor),
+                feedbackView.widthAnchor.constraint(greaterThanOrEqualToConstant: 196)
+            ])
+        }
+
+        window.bringSubviewToFront(feedbackView)
+        feedbackView.update(target: target, duration: duration, delta: delta)
+        // A final safety net for interrupted touches whose normal ending
+        // callback never reaches either gesture owner.
+        feedbackView.scheduleRemoval(after: 2.5)
+    }
+
+    static func dismiss(in window: UIWindow? = nil, after delay: TimeInterval = 0) {
+        let targetWindows = window.map { [$0] } ?? applicationWindows
+        for targetWindow in targetWindows {
+            guard let feedbackView = targetWindow.viewWithTag(viewTag) as? PlaybackSliderFeedbackView else { continue }
+            feedbackView.scheduleRemoval(after: delay)
+        }
+    }
+
+    private static var activeWindow: UIWindow? {
+        applicationWindows.first(where: \.isKeyWindow) ?? applicationWindows.first
+    }
+
+    private static var applicationWindows: [UIWindow] {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive }
+            .flatMap(\.windows)
+    }
+}
+
+private final class PlaybackSliderFeedbackView: UIView {
+    private let iconView = UIImageView()
+    private let timeLabel = UILabel()
+    private let deltaLabel = UILabel()
+    private var removalWorkItem: DispatchWorkItem?
+    private var removalGeneration = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+
+        backgroundColor = UIColor.black.withAlphaComponent(0.68)
+        layer.cornerRadius = 8
+        layer.cornerCurve = .continuous
+        accessibilityElementsHidden = true
+
+        iconView.image = UIImage(systemName: "arrow.left.and.right")
+        iconView.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 27, weight: .semibold)
+        iconView.tintColor = .white
+        iconView.contentMode = .scaleAspectFit
+
+        timeLabel.font = .monospacedDigitSystemFont(ofSize: 17, weight: .semibold)
+        timeLabel.textColor = .white
+        timeLabel.textAlignment = .center
+
+        deltaLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        deltaLabel.textColor = UIColor.white.withAlphaComponent(0.72)
+        deltaLabel.textAlignment = .center
+
+        let stack = UIStackView(arrangedSubviews: [iconView, timeLabel, deltaLabel])
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            iconView.widthAnchor.constraint(equalToConstant: 36),
+            iconView.heightAnchor.constraint(equalToConstant: 30),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 16),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 22),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -22),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -16)
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    func update(target: TimeInterval, duration: TimeInterval, delta: TimeInterval) {
+        removalGeneration &+= 1
+        removalWorkItem?.cancel()
+        layer.removeAllAnimations()
+        alpha = 1
+        timeLabel.text = "\(Self.format(target)) / \(Self.format(duration))"
+        deltaLabel.text = String(format: "%+.1fs", delta)
+    }
+
+    func scheduleRemoval(after delay: TimeInterval) {
+        removalGeneration &+= 1
+        let generation = removalGeneration
+        removalWorkItem?.cancel()
+        if delay <= 0 {
+            layer.removeAllAnimations()
+            removeFromSuperview()
+            return
+        }
+
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self, self.removalGeneration == generation else { return }
+            UIView.animate(
+                withDuration: 0.18,
+                delay: 0,
+                options: [.beginFromCurrentState, .curveEaseInOut, .allowUserInteraction]
+            ) {
+                self.alpha = 0
+            } completion: { [weak self] _ in
+                guard let self, self.removalGeneration == generation else { return }
+                self.removeFromSuperview()
+            }
+        }
+        removalWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
+    }
+
+    private static func format(_ interval: TimeInterval) -> String {
+        let total = max(0, Int(interval.rounded()))
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let seconds = total % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
+        }
+        return String(format: "%02d:%02d", minutes, seconds)
     }
 }
 

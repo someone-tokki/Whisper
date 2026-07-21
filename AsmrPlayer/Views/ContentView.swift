@@ -238,11 +238,6 @@ private struct PlayerExpansionOverlay: View {
                 Color.black
                     .opacity(0.30 * progress)
                     .ignoresSafeArea()
-                    .onTapGesture {
-                        if progress > 0.96 {
-                            close()
-                        }
-                    }
 
             ZStack {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)

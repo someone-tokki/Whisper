@@ -73,7 +73,6 @@ private struct FullscreenVideoPlayerView: View {
     @State private var showSubtitleTools = false
     @State private var showSubtitlePicker = false
     @State private var isInterfaceLocked = false
-    @State private var scrubState = PlaybackScrubState()
     @State private var hideControlsTask: Task<Void, Never>?
     @State private var gestureMode: VideoGestureMode?
     @State private var gestureStartTime: TimeInterval = 0
@@ -122,6 +121,7 @@ private struct FullscreenVideoPlayerView: View {
                 if let hud {
                     VideoHUDView(hud: hud)
                         .opacity(1)
+                        .allowsHitTesting(false)
                         .zIndex(4)
                 }
 
@@ -149,10 +149,10 @@ private struct FullscreenVideoPlayerView: View {
             scheduleControlsAutoHide()
         }
         .onDisappear {
-            scrubState.cancel()
             cancelControlsAutoHide()
             cancelLockedControlsAutoHide()
             cancelHUDHide()
+            PlaybackSeekFeedbackOverlay.dismiss()
             OrientationManager.shared.unlock()
         }
         .sheet(isPresented: $showMoreControls) {
@@ -174,17 +174,6 @@ private struct FullscreenVideoPlayerView: View {
         }
         .onChange(of: player.state.isPlaying) { _, _ in
             scheduleControlsAutoHide()
-        }
-        .onChange(of: player.state.sourceURL) { _, _ in
-            scrubState.cancel()
-        }
-        .onChange(of: player.state.hasKnownDuration) { _, hasKnownDuration in
-            if !hasKnownDuration {
-                scrubState.cancel()
-            }
-        }
-        .onChange(of: player.state.playbackPhase) { _, _ in
-            scrubState.cancel()
         }
         .animation(nil, value: showControls)
         .animation(nil, value: isInterfaceLocked)
@@ -374,32 +363,28 @@ private struct FullscreenVideoPlayerView: View {
     private var progressControl: some View {
         VStack(spacing: 7) {
             if player.state.hasKnownDuration {
-                Slider(
-                    value: Binding(
-                        get: { scrubState.displayTime(currentTime: player.state.currentTime) },
-                        set: { value in
-                            scrubState.update(to: value)
-                            cancelControlsAutoHide()
-                            showHUD(.seek(target: value, duration: player.state.duration, delta: value - player.state.currentTime))
-                        }
+                PlaybackProgressSlider(
+                    progress: playbackProgress,
+                    minimumTrackTintColor: .white,
+                    feedback: .init(
+                        duration: player.state.duration,
+                        currentTime: player.state.currentTime
                     ),
-                    in: 0...player.state.duration,
-                    onEditingChanged: { editing in
-                        if editing {
-                            if !scrubState.isSeeking {
-                                scrubState.begin(at: player.state.currentTime)
-                            }
-                            cancelControlsAutoHide()
-                            showHUD(.seek(target: scrubState.previewTime, duration: player.state.duration, delta: 0))
-                        } else if let target = scrubState.finish() {
+                    onEditingBegan: {
+                        // Cancel the pending task without changing SwiftUI
+                        // state while UISlider owns the touch sequence.
+                        hideControlsTask?.cancel()
+                    },
+                    onProgressChanged: { _ in },
+                    onEditingEnded: { shouldCommit, progress in
+                        if shouldCommit {
+                            let target = playbackTarget(for: progress)
                             player.seek(to: target)
-                            showHUD(.seek(target: target, duration: player.state.duration, delta: 0))
-                            scheduleHUDHide()
-                            scheduleControlsAutoHide()
                         }
+                        scheduleControlsAutoHide()
                     }
                 )
-                .tint(.white)
+                .frame(height: 44)
 
                 HStack {
                     Text(player.formattedTime(player.state.currentTime))
@@ -423,6 +408,16 @@ private struct FullscreenVideoPlayerView: View {
                 .foregroundStyle(.white.opacity(0.82))
             }
         }
+    }
+
+    private var playbackProgress: Double {
+        guard player.state.duration.isFinite, player.state.duration > 0 else { return 0 }
+        return min(max(player.state.currentTime / player.state.duration, 0), 1)
+    }
+
+    private func playbackTarget(for progress: Double) -> TimeInterval {
+        let safeProgress = progress.isFinite ? min(max(progress, 0), 1) : 0
+        return safeProgress * player.state.duration
     }
 
     private func transportControls(isLandscape: Bool) -> some View {
@@ -632,7 +627,14 @@ private struct FullscreenVideoPlayerView: View {
     }
 
     private func interactionLayer(in size: CGSize, safeArea: EdgeInsets) -> some View {
-        VideoInteractionCaptureView(
+        let isLandscape = size.width > size.height
+        let controlsAreVisible = showControls && !isInterfaceLocked
+        let topExclusion = controlsAreVisible ? safeArea.top + (isLandscape ? 58 : 72) : 0
+        let bottomExclusion = controlsAreVisible ? safeArea.bottom + (isLandscape ? 150 : 250) : 0
+
+        return VideoInteractionCaptureView(
+            excludedTopHeight: topExclusion,
+            excludedBottomHeight: bottomExclusion,
             onSingleTap: {
                 toggleControls()
             },
@@ -681,7 +683,11 @@ private struct FullscreenVideoPlayerView: View {
             let sensitivity = min(max(player.state.duration / 3600, 0.03), 0.16)
             let delta = TimeInterval(translation.width) * sensitivity
             gestureTargetTime = min(max(gestureStartTime + delta, 0), max(player.state.duration, 0))
-            showHUD(.seek(target: gestureTargetTime, duration: player.state.duration, delta: gestureTargetTime - gestureStartTime))
+            PlaybackSeekFeedbackOverlay.show(
+                target: gestureTargetTime,
+                duration: player.state.duration,
+                delta: gestureTargetTime - gestureStartTime
+            )
         case .brightness:
             let next = min(max(gestureStartBrightness - translation.height / max(size.height, 1), 0), 1)
             UIScreen.main.brightness = next
@@ -697,11 +703,16 @@ private struct FullscreenVideoPlayerView: View {
 
     private func handleDragEnded(startLocation: CGPoint, translation: CGSize, size: CGSize) {
         guard !isInterfaceLocked else { return }
-        if gestureMode == .seek, player.state.hasKnownDuration {
+        let completedMode = gestureMode
+        if completedMode == .seek, player.state.hasKnownDuration {
             player.seek(to: gestureTargetTime)
         }
         gestureMode = nil
-        scheduleHUDHide()
+        if completedMode == .seek {
+            PlaybackSeekFeedbackOverlay.dismiss(after: 0.55)
+        } else {
+            scheduleHUDHide()
+        }
         scheduleControlsAutoHide()
     }
 
@@ -941,7 +952,6 @@ private enum VideoGestureMode {
 
 private enum VideoHUD: Equatable {
     case skip(TimeInterval)
-    case seek(target: TimeInterval, duration: TimeInterval, delta: TimeInterval)
     case level(title: String, systemImage: String, value: Double)
     case message(String, systemImage: String)
 }
@@ -979,8 +989,6 @@ private struct VideoHUDView: View {
         switch hud {
         case .skip(let seconds):
             seconds < 0 ? "gobackward" : "goforward"
-        case .seek:
-            "arrow.left.and.right"
         case .level(_, let systemImage, _), .message(_, let systemImage):
             systemImage
         }
@@ -990,8 +998,6 @@ private struct VideoHUDView: View {
         switch hud {
         case .skip(let seconds):
             PlaybackFeedbackFormatter.skipText(for: seconds)
-        case .seek(let target, let duration, _):
-            "\(format(target)) / \(format(duration))"
         case .level(let title, _, let value):
             "\(title) \(Int((value * 100).rounded()))%"
         case .message(let text, _):
@@ -1000,12 +1006,7 @@ private struct VideoHUDView: View {
     }
 
     private var secondaryText: String? {
-        switch hud {
-        case .seek(_, _, let delta):
-            return String(format: "%+.1fs", delta)
-        default:
-            return nil
-        }
+        nil
     }
 
     private var level: Double? {
@@ -1015,14 +1016,4 @@ private struct VideoHUDView: View {
         return nil
     }
 
-    private func format(_ interval: TimeInterval) -> String {
-        let total = max(0, Int(interval.rounded()))
-        let hours = total / 3600
-        let minutes = (total % 3600) / 60
-        let seconds = total % 60
-        if hours > 0 {
-            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
-        }
-        return String(format: "%02d:%02d", minutes, seconds)
-    }
 }

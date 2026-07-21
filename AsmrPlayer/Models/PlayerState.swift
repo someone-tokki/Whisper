@@ -137,29 +137,42 @@ struct PlaybackScrubState {
     private(set) var isSeeking = false
     private(set) var previewTime: TimeInterval = 0
 
-    func displayTime(currentTime: TimeInterval) -> TimeInterval {
-        isSeeking ? previewTime : currentTime
+    func displayTime(currentTime: TimeInterval, duration: TimeInterval) -> TimeInterval {
+        Self.clampedTime(isSeeking ? previewTime : currentTime, duration: duration)
     }
 
-    mutating func begin(at currentTime: TimeInterval) {
+    func progress(currentTime: TimeInterval, duration: TimeInterval) -> Double {
+        guard duration.isFinite, duration > 0 else { return 0 }
+        return displayTime(currentTime: currentTime, duration: duration) / duration
+    }
+
+    mutating func begin(at currentTime: TimeInterval, duration: TimeInterval) {
         isSeeking = true
-        previewTime = currentTime
+        previewTime = Self.clampedTime(currentTime, duration: duration)
     }
 
-    mutating func update(to time: TimeInterval) {
+    @discardableResult
+    mutating func update(progress: Double, duration: TimeInterval) -> TimeInterval {
         isSeeking = true
-        previewTime = time
+        let safeProgress = progress.isFinite ? min(max(progress, 0), 1) : 0
+        previewTime = Self.clampedTime(safeProgress * duration, duration: duration)
+        return previewTime
     }
 
-    mutating func finish() -> TimeInterval? {
+    mutating func finish(duration: TimeInterval) -> TimeInterval? {
         guard isSeeking else { return nil }
         defer { cancel() }
-        return previewTime
+        return Self.clampedTime(previewTime, duration: duration)
     }
 
     mutating func cancel() {
         isSeeking = false
         previewTime = 0
+    }
+
+    private static func clampedTime(_ time: TimeInterval, duration: TimeInterval) -> TimeInterval {
+        guard duration.isFinite, duration > 0, time.isFinite else { return 0 }
+        return min(max(time, 0), duration)
     }
 }
 

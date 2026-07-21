@@ -463,6 +463,8 @@ struct PlaylistView: View {
     }
 
     private func beginMediaSelection(in playlist: Playlist) {
+        openSwipeRowID = nil
+        isSwipingRow = false
         syncReorderState(with: playlist)
         isSelectingMedia = true
     }
@@ -882,14 +884,8 @@ private struct PlaylistItemRow: View {
 
     @ViewBuilder
     private var interactionContent: some View {
-        if isSelecting {
-            rowContent
-                .background(Color(.systemBackground))
-                .highPriorityGesture(reorderGesture)
-        } else {
-            rowContent
-                .background(Color(.systemBackground))
-        }
+        rowContent
+            .background(Color(.systemBackground))
     }
 
     private var rowContent: some View {
@@ -923,7 +919,10 @@ private struct PlaylistItemRow: View {
                 Image(systemName: "line.3.horizontal")
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(.secondary)
-                    .frame(width: 24, height: 38)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                    .highPriorityGesture(reorderGesture)
+                    .accessibilityLabel("拖动排序")
 
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                     .font(.title3.weight(.semibold))

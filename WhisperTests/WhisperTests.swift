@@ -113,13 +113,24 @@ final class WhisperTests: XCTestCase {
 
     func testScrubStateCancelsAndReturnsToLiveTime() {
         var scrubState = PlaybackScrubState()
-        scrubState.begin(at: 12)
-        scrubState.update(to: 48)
+        scrubState.begin(at: 12, duration: 100)
+        scrubState.update(progress: 0.48, duration: 100)
 
         scrubState.cancel()
         XCTAssertFalse(scrubState.isSeeking)
-        XCTAssertEqual(scrubState.displayTime(currentTime: 19), 19)
-        XCTAssertNil(scrubState.finish())
+        XCTAssertEqual(scrubState.displayTime(currentTime: 19, duration: 100), 19)
+        XCTAssertNil(scrubState.finish(duration: 100))
+    }
+
+    func testScrubStateClampsInvalidAndOutOfRangeValues() {
+        var scrubState = PlaybackScrubState()
+        scrubState.begin(at: 150, duration: 100)
+        XCTAssertEqual(scrubState.previewTime, 100)
+
+        XCTAssertEqual(scrubState.update(progress: .infinity, duration: 100), 0)
+        XCTAssertEqual(scrubState.update(progress: 1.5, duration: 100), 100)
+        XCTAssertEqual(scrubState.finish(duration: 100), 100)
+        XCTAssertEqual(scrubState.progress(currentTime: 150, duration: 100), 1)
     }
 
     func testRemainingPlaybackTimeUsesKnownDurationAndClampsAtZero() {
