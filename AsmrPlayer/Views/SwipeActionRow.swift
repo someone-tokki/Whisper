@@ -66,6 +66,7 @@ struct SwipeActionRow<Content: View>: View {
     let onInteractionChanged: (Bool) -> Void
     @ViewBuilder let content: () -> Content
 
+    @GestureState private var gestureActive = false
     @State private var dragState = SwipeActionDragState()
     @State private var isTrackingHorizontalSwipe = false
 
@@ -74,7 +75,7 @@ struct SwipeActionRow<Content: View>: View {
     var body: some View {
         ZStack(alignment: .trailing) {
             Button(role: .destructive, action: performDelete) {
-                Label(actionLabel, systemImage: "trash")
+                Label(LocalizedStringKey(actionLabel), systemImage: "trash")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white)
                     .frame(width: actionWidth)
@@ -82,7 +83,7 @@ struct SwipeActionRow<Content: View>: View {
                     .background(Color.red)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(actionLabel)
+            .accessibilityLabel(LocalizedStringKey(actionLabel))
             .opacity(dragState.offset < -1 ? 1 : 0)
             .allowsHitTesting(dragState.offset < -1)
             .accessibilityHidden(dragState.offset >= -1)
@@ -90,9 +91,13 @@ struct SwipeActionRow<Content: View>: View {
             foregroundContent
         }
         .clipped()
-        .accessibilityAction(named: Text(actionLabel)) {
+        .accessibilityAction(named: Text(LocalizedStringKey(actionLabel))) {
             performDelete()
         }
+        .onChange(of: gestureActive) { _, active in
+            if !active && dragState.axis != nil { close() }
+        }
+        .onDisappear { endHorizontalSwipeIfNeeded() }
         .onChange(of: isEnabled) { _, enabled in
             guard !enabled else { return }
             close()
@@ -117,6 +122,7 @@ struct SwipeActionRow<Content: View>: View {
 
     private var swipeGesture: some Gesture {
         DragGesture(minimumDistance: 12)
+            .updating($gestureActive) { _, active, _ in active = true }
             .onChanged { value in
                 guard isEnabled else { return }
                 let wasTracking = dragState.isTrackingHorizontally
@@ -140,6 +146,7 @@ struct SwipeActionRow<Content: View>: View {
     }
 
     private func performDelete() {
+        guard isEnabled else { return }
         close()
         delete()
     }

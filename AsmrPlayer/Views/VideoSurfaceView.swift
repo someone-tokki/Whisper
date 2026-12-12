@@ -115,13 +115,16 @@ struct VideoInteractionCaptureView: UIViewRepresentable {
     var onPanChanged: (_ startLocation: CGPoint, _ translation: CGSize) -> Void
     var onPanEnded: (_ startLocation: CGPoint, _ translation: CGSize) -> Void
 
+    var onPanCancelled: () -> Void
+
     func makeCoordinator() -> Coordinator {
         Coordinator(
             onSingleTap: onSingleTap,
             onLeftDoubleTap: onLeftDoubleTap,
             onRightDoubleTap: onRightDoubleTap,
             onPanChanged: onPanChanged,
-            onPanEnded: onPanEnded
+            onPanEnded: onPanEnded,
+            onPanCancelled: onPanCancelled
         )
     }
 
@@ -147,7 +150,6 @@ struct VideoInteractionCaptureView: UIViewRepresentable {
         pan.cancelsTouchesInView = false
         pan.delaysTouchesBegan = false
         pan.delaysTouchesEnded = false
-        pan.delegate = context.coordinator
 
         singleTap.require(toFail: doubleTap)
         view.addGestureRecognizer(singleTap)
@@ -164,6 +166,7 @@ struct VideoInteractionCaptureView: UIViewRepresentable {
         context.coordinator.onRightDoubleTap = onRightDoubleTap
         context.coordinator.onPanChanged = onPanChanged
         context.coordinator.onPanEnded = onPanEnded
+        context.coordinator.onPanCancelled = onPanCancelled
     }
 
     final class InteractionCaptureUIView: UIView {
@@ -178,12 +181,13 @@ struct VideoInteractionCaptureView: UIViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject {
         var onSingleTap: () -> Void
         var onLeftDoubleTap: () -> Void
         var onRightDoubleTap: () -> Void
         var onPanChanged: (_ startLocation: CGPoint, _ translation: CGSize) -> Void
         var onPanEnded: (_ startLocation: CGPoint, _ translation: CGSize) -> Void
+        var onPanCancelled: () -> Void
         private var panStartLocation: CGPoint?
 
         init(
@@ -191,13 +195,15 @@ struct VideoInteractionCaptureView: UIViewRepresentable {
             onLeftDoubleTap: @escaping () -> Void,
             onRightDoubleTap: @escaping () -> Void,
             onPanChanged: @escaping (_ startLocation: CGPoint, _ translation: CGSize) -> Void,
-            onPanEnded: @escaping (_ startLocation: CGPoint, _ translation: CGSize) -> Void
+            onPanEnded: @escaping (_ startLocation: CGPoint, _ translation: CGSize) -> Void,
+            onPanCancelled: @escaping () -> Void
         ) {
             self.onSingleTap = onSingleTap
             self.onLeftDoubleTap = onLeftDoubleTap
             self.onRightDoubleTap = onRightDoubleTap
             self.onPanChanged = onPanChanged
             self.onPanEnded = onPanEnded
+            self.onPanCancelled = onPanCancelled
         }
 
         @MainActor @objc func handleSingleTap(_ recognizer: UITapGestureRecognizer) {
@@ -226,22 +232,17 @@ struct VideoInteractionCaptureView: UIViewRepresentable {
             case .changed:
                 guard let panStartLocation else { return }
                 onPanChanged(panStartLocation, translationSize)
-            case .ended, .cancelled, .failed:
+            case .cancelled, .failed:
+                guard panStartLocation != nil else { return }
+                panStartLocation = nil
+                onPanCancelled()
+            case .ended:
                 guard let panStartLocation else { return }
                 onPanEnded(panStartLocation, translationSize)
                 self.panStartLocation = nil
             default:
                 break
             }
-        }
-
-        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard gestureRecognizer is UIPanGestureRecognizer,
-                  let view = gestureRecognizer.view else {
-                return true
-            }
-            let velocity = (gestureRecognizer as? UIPanGestureRecognizer)?.velocity(in: view) ?? .zero
-            return abs(velocity.x) > 80 || abs(velocity.y) > 80
         }
     }
 }

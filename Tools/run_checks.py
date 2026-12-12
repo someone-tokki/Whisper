@@ -1,0 +1,128 @@
+"""Run the unit or touch suite in a disposable copy with a separate simulator app."""
+import argparse
+from pathlib import Path
+import base64
+import io
+import hashlib
+import wave
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--ui", action="store_true", help="run XCUITest with generated fixtures (requires ffmpeg)")
+parser.add_argument("--scroll", action="store_true", help="measure synchronous scroll work on a synthetic 10,000-row search list")
+parser.add_argument("--destination", default="platform=iOS Simulator,name=iPhone 17e,OS=latest")
+parser.add_argument("--only", action="append", help="repeat to select tests such as TouchTests/testVideoControls")
+args = parser.parse_args()
+if args.scroll and (args.ui or args.only):
+    parser.error("Run --scroll separately from --ui and --only")
+destination = args.destination
+if not destination.startswith("platform=iOS Simulator,"):
+    raise SystemExit("Pass an iOS simulator destination")
+os.environ.setdefault("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer")
+
+with tempfile.TemporaryDirectory(prefix="whisper-tests-") as tmp:
+    work = Path(tmp)
+    project = Path("AsmrPlayer.xcodeproj")
+    shutil.copytree(root / "AsmrPlayer", work / "AsmrPlayer")
+    shutil.copytree(root / project / "xcshareddata", work / project / "xcshareddata")
+    bundle = "org.example.whispertouch" if args.ui else "org.example.whisperverify"
+    text = (root / project / "project.pbxproj").read_text()
+    text = re.sub(r"DEVELOPMENT_TEAM\s*=\s*[^;]*;", 'DEVELOPMENT_TEAM = "";', text)
+    text = re.sub(r"PRODUCT_BUNDLE_IDENTIFIER\s*=\s*[^;]*;",
+                  f'PRODUCT_BUNDLE_IDENTIFIER = "{bundle}.$(TARGET_NAME:rfc1034identifier)";', text)
+    if not args.ui:
+        shutil.copytree(root / "WhisperTests", work / "WhisperTests")
+        if args.scroll:
+            args.only = ["RegressionTests/testTenThousandSearchScroll"]
+            model = work / "AsmrPlayer/ViewModels/LibraryViewModel.swift"
+            with model.open("a") as source:
+                source.write("""
+extension LibraryViewModel {
+    func installScrollFixture(_ index: LibrarySnapshot) {
+        syncTask?.cancel()
+        searchIndexTask?.cancel()
+        worksTask?.cancel()
+        isIndexing = false
+        snapshot = index
+    }
+}
+""")
+            with (work / "WhisperTests/RegressionTests.swift").open("a") as tests:
+                tests.write("\n" + (root / "Tools/SearchScrollTests.swift").read_text())
+    else:
+        # Reuse the unit target as a UI runner only in this disposable copy.
+        text = re.sub(r'BUNDLE_LOADER = [^;]+;', '', text)
+        text = re.sub(r'TEST_HOST = [^;]+;', 'TEST_TARGET_NAME = Whisper;', text)
+        text = text.replace("bundle.unit-test", "bundle.ui-testing")
+        (work / "WhisperTests").mkdir()
+        shutil.copyfile(root / "Tools/TouchTests.swift", work / "WhisperTests/WhisperTests.swift")
+        (work / "WhisperTests/RegressionTests.swift").touch()
+        video = work / "Sample.mp4"
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+                        "color=c=0x30435f:s=320x180:r=2:d=120", "-c:v", "libx264", "-pix_fmt", "yuv420p", video], check=True)
+        payload = base64.b64encode(video.read_bytes()).decode()
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as audio:
+            audio.setparams((1, 1, 8000, 480000, "NONE", ""))
+            audio.writeframes(bytes([128]) * 480000)
+        header = base64.b64encode(buffer.getvalue()[:44]).decode()
+        app = work / "AsmrPlayer/AsmrPlayerApp.swift"
+        fixture = r'''
+        precondition(Bundle.main.bundleIdentifier == "org.example.whispertouch.Whisper")
+        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.removeItem(at: AppStorageLocation.applicationSupportDirectory.appendingPathComponent("playback-progress.plist"))
+        try? FileManager.default.removeItem(at: AppStorageLocation.applicationSupportDirectory.appendingPathComponent("voice-library-v1.plist"))
+        for key in ["audio.reading","audio.privateDisplay","audio.noHistory","audio.libraryLock","audio.fadeSeconds"] {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+        for fixture in ["RJ990001 Night", "RJ990002 Rain", "Readme.txt"] {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(fixture))
+        }
+        let silence = Data(base64Encoded: "WAV_HEADER")! + Data(repeating: 128, count: 480000)
+        try! silence.write(to: dir.appendingPathComponent("Silence.wav"))
+        try! silence.write(to: dir.appendingPathComponent("ToDelete.wav"))
+        try! Data(base64Encoded: "PAYLOAD")!.write(to: dir.appendingPathComponent("Sample.mp4"))
+        try! "1\n00:00:00,000 --> 00:01:59,000\nCaption\n".write(to: dir.appendingPathComponent("Sample.en.srt"), atomically: true, encoding: .utf8)
+        UserDefaults.standard.set(false, forKey: "works.start")
+        UserDefaults.standard.removeObject(forKey: "settings.searchFilters")
+        if CommandLine.arguments.contains("--works") {
+            for name in ["RJ990001 Night", "RJ990002 Rain"] {
+                let root = dir.appendingPathComponent(name)
+                try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+                for (index, color) in [UIColor.systemTeal, .systemOrange].enumerated() {
+                    let png = UIGraphicsImageRenderer(size: CGSize(width: 120, height: 120)).pngData { ctx in
+                        color.setFill()
+                        ctx.fill(CGRect(x: 0, y: 0, width: 120, height: 120))
+                    }
+                    try! png.write(to: root.appendingPathComponent("art-\(index).png"))
+                }
+                for edition in ["SEあり", "SEなし"] {
+                    let folder = dir.appendingPathComponent(name + "/" + edition + "/WAV")
+                    try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    try! silence.write(to: folder.appendingPathComponent("03 Night.wav"))
+                    try! "1\n00:00:00,000 --> 00:00:22,000\nQuiet night\n\n2\n00:00:25,000 --> 00:00:30,000\nRain\n".write(to: folder.appendingPathComponent("03 Night.en.srt"), atomically: true, encoding: .utf8)
+                }
+            }
+            try! "Notes".write(to: dir.appendingPathComponent("Readme.txt"), atomically: true, encoding: .utf8)
+            UserDefaults.standard.set(SearchFilter.allCases.map(\.rawValue), forKey: "settings.searchFilters")
+        }
+        let language = CommandLine.arguments.contains("--zh") ? "simplifiedChinese" :
+            (CommandLine.arguments.contains("--ja") ? "japanese" : "english")
+        UserDefaults.standard.set(language, forKey: "settings.appLanguage")
+        UserDefaults.standard.set(CommandLine.arguments.contains("--autoHide"), forKey: "settings.autoHideVideoControls")
+    '''
+        app.write_text(app.read_text().replace("    init() {", "    init() {" + fixture.replace("PAYLOAD", payload).replace("WAV_HEADER", header), 1))
+    (work / project / "project.pbxproj").write_text(text)
+    derived = "TouchVerification" if args.ui else "UnitVerification"
+    # Concurrent device runs cannot share Xcode's build database.
+    if args.ui and destination != parser.get_default("destination"):
+        derived += "-" + hashlib.sha256(destination.encode()).hexdigest()[:8]
+    only = ["-only-testing:WhisperTests/" + name for name in (args.only or [])]
+    subprocess.run(["xcodebuild", "-project", str(project), "-scheme", "Whisper", "-destination", destination,
+                    "-derivedDataPath", str(root / "build" / derived), "-parallel-testing-enabled", "NO",
+                    "-collect-test-diagnostics", "never", *only, "test"], cwd=work, check=True)

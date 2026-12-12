@@ -4,6 +4,7 @@ struct SettingsView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var player: PlayerViewModel
     @EnvironmentObject private var library: LibraryViewModel
+    let bottomInset: CGFloat
     @State private var path = NavigationPath()
 
     var body: some View {
@@ -21,6 +22,13 @@ struct SettingsView: View {
                     }
                 }
 
+                Section {
+                    NavigationLink {
+                        PrivacyControls()
+                    } label: { Label("隐私", systemImage: "hand.raised") }
+                    .accessibilityIdentifier("settings.privacy")
+                }
+
                 Section("文件") {
                     SettingsInfoRow(icon: "folder", title: "资料页根目录", value: AppStorageLocation.localizedFilesPath)
                     SettingsInfoRow(icon: "arrow.triangle.2.circlepath", title: "同步方式", value: "直接读取 Files 中的文件夹；外部增删改会自动同步")
@@ -33,12 +41,12 @@ struct SettingsView: View {
             }
             .frame(maxWidth: BottomChromeMetrics.maximumContentWidth)
             .frame(maxWidth: .infinity)
-            .contentMargins(.bottom, BottomChromeMetrics.tabsOnlyContentInset, for: .scrollContent)
             .navigationTitle("设置")
             .navigationDestination(for: SettingsRoute.self) { route in
                 destination(for: route)
             }
         }
+        .padding(.bottom, bottomInset)
     }
 
     @ViewBuilder

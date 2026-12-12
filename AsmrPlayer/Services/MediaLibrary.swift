@@ -1,5 +1,5 @@
+import ImageIO
 import Foundation
-import UniformTypeIdentifiers
 
 enum MediaLibrary {
     static let audioExtensions = Set(["mp3", "m4a", "wav", "aiff", "aif", "flac", "aac", "ogg"])
@@ -8,29 +8,6 @@ enum MediaLibrary {
     static let subtitleExtensions = Set(["srt", "vtt", "lrc", "ass", "ssa", "txt"])
     static let imageExtensions = Set(["jpg", "jpeg", "png", "heic", "heif", "gif", "webp", "tiff", "bmp"])
     static let documentExtensions = Set(["pdf", "doc", "docx", "rtf", "md", "markdown", "epub"])
-
-    static let mediaTypes: [UTType] = [
-        .audio,
-        .movie,
-        .mpeg4Movie,
-        .quickTimeMovie,
-        .mp3,
-        .wav,
-        UTType(filenameExtension: "m4a") ?? .audio,
-        UTType(filenameExtension: "flac") ?? .audio,
-        UTType(filenameExtension: "aac") ?? .audio,
-        UTType(filenameExtension: "ogg") ?? .audio
-    ]
-
-    static let subtitleTypes: [UTType] = [
-        .plainText,
-        .utf8PlainText,
-        UTType(filenameExtension: "srt") ?? .plainText,
-        UTType(filenameExtension: "vtt") ?? .plainText,
-        UTType(filenameExtension: "lrc") ?? .plainText,
-        UTType(filenameExtension: "ass") ?? .plainText,
-        UTType(filenameExtension: "ssa") ?? .plainText
-    ]
 
     static func displayName(for url: URL) -> String {
         url.deletingPathExtension().lastPathComponent
@@ -52,5 +29,14 @@ enum MediaLibrary {
             }
         }
         return try operation()
+    }
+
+    static func artwork(_ url: URL, pixels: Int) -> CGImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: pixels
+        ] as CFDictionary)
     }
 }

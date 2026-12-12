@@ -7,6 +7,7 @@ struct MiniPlayerView: View {
     }
 
     @EnvironmentObject private var player: PlayerViewModel
+    @EnvironmentObject private var settings: AppSettings
     let style: Style
     let expand: () -> Void
 
@@ -17,13 +18,13 @@ struct MiniPlayerView: View {
                     artwork
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(player.state.title)
+                        Text(settings.privateDisplay ? "Whisper" : player.state.title)
                             .font((style == .wide ? Font.subheadline : Font.caption).weight(.semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                             .animation(.easeInOut(duration: 0.18), value: style)
                         if style == .wide {
-                            Text(player.state.activeSubtitle?.text ?? player.statusMessage ?? subtitleStatus)
+                            Text(settings.privateDisplay ? "" : (player.state.activeSubtitle?.text ?? player.statusMessage ?? subtitleStatus))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
@@ -35,7 +36,9 @@ struct MiniPlayerView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(L10n.format("当前播放：%@", player.state.title))
+            .disabled(player.state.sourceURL == nil)
+            .accessibilityLabel(L10n.format("当前播放：%@", settings.privateDisplay ? "Whisper" : player.state.title))
+            .accessibilityIdentifier("mini.expand")
 
             Button {
                 player.togglePlay()
@@ -53,7 +56,8 @@ struct MiniPlayerView: View {
             }
             .buttonStyle(.plain)
             .disabled(player.state.sourceURL == nil)
-            .accessibilityLabel(player.state.playbackPhase == .buffering ? "正在缓冲，点按暂停" : (player.state.isPlaying ? "暂停" : "播放"))
+            .accessibilityLabel(player.state.playPauseLabel)
+            .accessibilityIdentifier("mini.playPause")
 
             if style == .wide {
                 Button {
@@ -94,7 +98,7 @@ struct MiniPlayerView: View {
                     Capsule()
                         .fill(Color.red)
                         .frame(width: progressWidth(totalWidth: proxy.size.width))
-                } else if player.state.sourceURL != nil {
+                } else if player.state.sourceURL != nil && player.state.playbackPhase != .failed {
                     ProgressView()
                         .progressViewStyle(.linear)
                         .tint(.red)
@@ -118,7 +122,7 @@ struct MiniPlayerView: View {
                         endPoint: .bottomTrailing
                     )
                 )
-            if let artwork = player.artwork {
+            if !settings.privateDisplay, let artwork = player.artwork {
                 Image(uiImage: artwork)
                     .resizable()
                     .scaledToFill()
@@ -140,9 +144,10 @@ struct MiniPlayerView: View {
 
     private var subtitleStatus: String {
         if player.state.sourceURL == nil {
-            return "选择一个文件开始播放"
+            return L10n.string("选择一个文件开始播放")
         }
-        return player.state.subtitleURL == nil ? "未加载字幕" : "字幕已加载"
+        if player.state.playbackPhase == .failed { return L10n.string("播放失败，点按重试") }
+        return L10n.string(player.state.subtitleURL == nil ? "未加载字幕" : "字幕已加载")
     }
 
     private func progressWidth(totalWidth: CGFloat) -> CGFloat {

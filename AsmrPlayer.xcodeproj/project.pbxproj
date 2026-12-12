@@ -12,14 +12,25 @@
 		A10000000000000000000003 /* PlayerViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000013 /* PlayerViewModel.swift */; };
 		A10000000000000000000004 /* PlayerState.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000014 /* PlayerState.swift */; };
 		A10000000000000000000005 /* SubtitleCue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000015 /* SubtitleCue.swift */; };
+		63419092305DE90B430738C2 /* SpokenTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 011A5FAAE2F9C815D94D571A /* SpokenTimeline.swift */; };
+		C2634D07C067AF93C1507D73 /* VoiceWork.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9CBB6D31F6D01F3B08556A2 /* VoiceWork.swift */; };
 		A10000000000000000000006 /* SubtitleParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000016 /* SubtitleParser.swift */; };
 		A10000000000000000000007 /* MediaLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000017 /* MediaLibrary.swift */; };
+		A79AA1E91156C49701192A2B /* StereoExchange.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58C5BC656ABAE1C14685CD6D /* StereoExchange.swift */; };
+		E4300D2B094079A81F970794 /* ListeningStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 254F3402A1CE9E1925657146 /* ListeningStore.swift */; };
+		B9C12CF50CC2C17C3613B218 /* LibrarySnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87E443FD5976DF7E052AA226 /* LibrarySnapshot.swift */; };
 		A10000000000000000000008 /* PlayerControlsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000018 /* PlayerControlsView.swift */; };
 		A10000000000000000000009 /* SubtitleOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000019 /* SubtitleOverlayView.swift */; };
 		A1000000000000000000000A /* NowPlayingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000001A /* NowPlayingView.swift */; };
 		A1000000000000000000000B /* MiniPlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000001B /* MiniPlayerView.swift */; };
 		A10000000000000000000030 /* ExpandedPlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000036 /* ExpandedPlayerView.swift */; };
 		A10000000000000000000031 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000037 /* LibraryView.swift */; };
+		F3774437E65A90A8BD738DBA /* PreviewControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8FE7EB79DA09B38D204B4BEB /* PreviewControl.swift */; };
+		76211AB1EE083B22099C71C2 /* BedtimeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51F43D9E36F7BA246AEAFCA2 /* BedtimeView.swift */; };
+		00F42391E35D55818F4CFFE6 /* PrivacyControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43CBF9B73DCC3FD3054B698C /* PrivacyControls.swift */; };
+		65144A348CFF82EFD58D0BDE /* ClipCollection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9DA770C22017F2D10C07A9E1 /* ClipCollection.swift */; };
+		9881B433B39D705C58884F7D /* SpokenPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 432BF9FE2CAB1E3906C5A7FA /* SpokenPlayer.swift */; };
+		A4EBDFE592254A1C1BDCB950 /* WorkShelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEA0DCDD4E9D861E33A837EF /* WorkShelf.swift */; };
 		A10000000000000000000032 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000038 /* SettingsView.swift */; };
 		A10000000000000000000033 /* LibraryItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000039 /* LibraryItem.swift */; };
 		A10000000000000000000034 /* LibraryViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000003A /* LibraryViewModel.swift */; };
@@ -45,6 +56,7 @@
 		A10000000000000000000064 /* SwipeActionRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000065 /* SwipeActionRow.swift */; };
 		A10000000000000000000066 /* Localizable.stringsdict in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000067 /* Localizable.stringsdict */; };
 		B10000000000000000000001 /* WhisperTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000002 /* WhisperTests.swift */; };
+		B20000000000000000000001 /* RegressionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000002 /* RegressionTests.swift */; };
 		B1000000000000000000000E /* XCTest.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000D /* XCTest.framework */; };
 /* End PBXBuildFile section */
 
@@ -66,14 +78,25 @@
 		A10000000000000000000013 /* PlayerViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerViewModel.swift; sourceTree = "<group>"; };
 		A10000000000000000000014 /* PlayerState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerState.swift; sourceTree = "<group>"; };
 		A10000000000000000000015 /* SubtitleCue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubtitleCue.swift; sourceTree = "<group>"; };
+		011A5FAAE2F9C815D94D571A /* SpokenTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpokenTimeline.swift; sourceTree = "<group>"; };
+		C9CBB6D31F6D01F3B08556A2 /* VoiceWork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceWork.swift; sourceTree = "<group>"; };
 		A10000000000000000000016 /* SubtitleParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubtitleParser.swift; sourceTree = "<group>"; };
 		A10000000000000000000017 /* MediaLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaLibrary.swift; sourceTree = "<group>"; };
+		58C5BC656ABAE1C14685CD6D /* StereoExchange.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StereoExchange.swift; sourceTree = "<group>"; };
+		254F3402A1CE9E1925657146 /* ListeningStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListeningStore.swift; sourceTree = "<group>"; };
+		87E443FD5976DF7E052AA226 /* LibrarySnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarySnapshot.swift; sourceTree = "<group>"; };
 		A10000000000000000000018 /* PlayerControlsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerControlsView.swift; sourceTree = "<group>"; };
 		A10000000000000000000019 /* SubtitleOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubtitleOverlayView.swift; sourceTree = "<group>"; };
 		A1000000000000000000001A /* NowPlayingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NowPlayingView.swift; sourceTree = "<group>"; };
 		A1000000000000000000001B /* MiniPlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiniPlayerView.swift; sourceTree = "<group>"; };
 		A10000000000000000000036 /* ExpandedPlayerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExpandedPlayerView.swift; sourceTree = "<group>"; };
 		A10000000000000000000037 /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
+		8FE7EB79DA09B38D204B4BEB /* PreviewControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewControl.swift; sourceTree = "<group>"; };
+		51F43D9E36F7BA246AEAFCA2 /* BedtimeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BedtimeView.swift; sourceTree = "<group>"; };
+		43CBF9B73DCC3FD3054B698C /* PrivacyControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivacyControls.swift; sourceTree = "<group>"; };
+		9DA770C22017F2D10C07A9E1 /* ClipCollection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipCollection.swift; sourceTree = "<group>"; };
+		432BF9FE2CAB1E3906C5A7FA /* SpokenPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpokenPlayer.swift; sourceTree = "<group>"; };
+		DEA0DCDD4E9D861E33A837EF /* WorkShelf.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkShelf.swift; sourceTree = "<group>"; };
 		A10000000000000000000038 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		A10000000000000000000039 /* LibraryItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryItem.swift; sourceTree = "<group>"; };
 		A1000000000000000000003A /* LibraryViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryViewModel.swift; sourceTree = "<group>"; };
@@ -103,6 +126,7 @@
 		A10000000000000000000069 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.stringsdict; name = en; path = en.lproj/Localizable.stringsdict; sourceTree = "<group>"; };
 		A1000000000000000000006A /* ja */ = {isa = PBXFileReference; lastKnownFileType = text.plist.stringsdict; name = ja; path = ja.lproj/Localizable.stringsdict; sourceTree = "<group>"; };
 		B10000000000000000000002 /* WhisperTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WhisperTests.swift; sourceTree = "<group>"; };
+		B20000000000000000000002 /* RegressionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RegressionTests.swift; sourceTree = "<group>"; };
 		B10000000000000000000003 /* WhisperTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = WhisperTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B1000000000000000000000D /* XCTest.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = XCTest.framework; path = System/Library/Frameworks/XCTest.framework; sourceTree = SDKROOT; };
 /* End PBXFileReference section */
@@ -175,6 +199,8 @@
 			children = (
 				A10000000000000000000014 /* PlayerState.swift */,
 				A10000000000000000000015 /* SubtitleCue.swift */,
+				011A5FAAE2F9C815D94D571A /* SpokenTimeline.swift */,
+				C9CBB6D31F6D01F3B08556A2 /* VoiceWork.swift */,
 				A10000000000000000000039 /* LibraryItem.swift */,
 				A1000000000000000000003E /* AppTab.swift */,
 				A1000000000000000000004E /* Playlist.swift */,
@@ -187,6 +213,9 @@
 			isa = PBXGroup;
 			children = (
 				A10000000000000000000017 /* MediaLibrary.swift */,
+				58C5BC656ABAE1C14685CD6D /* StereoExchange.swift */,
+				254F3402A1CE9E1925657146 /* ListeningStore.swift */,
+				87E443FD5976DF7E052AA226 /* LibrarySnapshot.swift */,
 				A10000000000000000000016 /* SubtitleParser.swift */,
 				A10000000000000000000042 /* SubtitleMatcher.swift */,
 				A10000000000000000000047 /* PlaybackProgressStore.swift */,
@@ -215,6 +244,12 @@
 				A1000000000000000000001B /* MiniPlayerView.swift */,
 				A10000000000000000000036 /* ExpandedPlayerView.swift */,
 				A10000000000000000000037 /* LibraryView.swift */,
+				8FE7EB79DA09B38D204B4BEB /* PreviewControl.swift */,
+				51F43D9E36F7BA246AEAFCA2 /* BedtimeView.swift */,
+				43CBF9B73DCC3FD3054B698C /* PrivacyControls.swift */,
+				9DA770C22017F2D10C07A9E1 /* ClipCollection.swift */,
+				432BF9FE2CAB1E3906C5A7FA /* SpokenPlayer.swift */,
+				DEA0DCDD4E9D861E33A837EF /* WorkShelf.swift */,
 				A1000000000000000000004C /* PlaylistView.swift */,
 				A10000000000000000000038 /* SettingsView.swift */,
 				A10000000000000000000055 /* EdgeBackGesture.swift */,
@@ -234,6 +269,7 @@
 			isa = PBXGroup;
 			children = (
 				B10000000000000000000002 /* WhisperTests.swift */,
+				B20000000000000000000002 /* RegressionTests.swift */,
 			);
 			path = WhisperTests;
 			sourceTree = "<group>";
@@ -344,14 +380,25 @@
 				A10000000000000000000003 /* PlayerViewModel.swift in Sources */,
 				A10000000000000000000004 /* PlayerState.swift in Sources */,
 				A10000000000000000000005 /* SubtitleCue.swift in Sources */,
+				63419092305DE90B430738C2 /* SpokenTimeline.swift in Sources */,
+				C2634D07C067AF93C1507D73 /* VoiceWork.swift in Sources */,
 				A10000000000000000000006 /* SubtitleParser.swift in Sources */,
 				A10000000000000000000007 /* MediaLibrary.swift in Sources */,
+				A79AA1E91156C49701192A2B /* StereoExchange.swift in Sources */,
+				E4300D2B094079A81F970794 /* ListeningStore.swift in Sources */,
+				B9C12CF50CC2C17C3613B218 /* LibrarySnapshot.swift in Sources */,
 				A10000000000000000000008 /* PlayerControlsView.swift in Sources */,
 				A10000000000000000000009 /* SubtitleOverlayView.swift in Sources */,
 				A1000000000000000000000A /* NowPlayingView.swift in Sources */,
 				A1000000000000000000000B /* MiniPlayerView.swift in Sources */,
 				A10000000000000000000030 /* ExpandedPlayerView.swift in Sources */,
 				A10000000000000000000031 /* LibraryView.swift in Sources */,
+				F3774437E65A90A8BD738DBA /* PreviewControl.swift in Sources */,
+				76211AB1EE083B22099C71C2 /* BedtimeView.swift in Sources */,
+				00F42391E35D55818F4CFFE6 /* PrivacyControls.swift in Sources */,
+				65144A348CFF82EFD58D0BDE /* ClipCollection.swift in Sources */,
+				9881B433B39D705C58884F7D /* SpokenPlayer.swift in Sources */,
+				A4EBDFE592254A1C1BDCB950 /* WorkShelf.swift in Sources */,
 				A10000000000000000000032 /* SettingsView.swift in Sources */,
 				A10000000000000000000033 /* LibraryItem.swift in Sources */,
 				A10000000000000000000034 /* LibraryViewModel.swift in Sources */,
@@ -380,6 +427,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B10000000000000000000001 /* WhisperTests.swift in Sources */,
+				B20000000000000000000001 /* RegressionTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -542,7 +590,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 3;
-				DEVELOPMENT_TEAM = X9UGXF7B42;
+				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = AsmrPlayer/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Whisper;
@@ -553,7 +601,7 @@
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.2;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.tokki.whisper;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.Whisper;
 				PRODUCT_NAME = Whisper;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
@@ -570,7 +618,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 3;
-				DEVELOPMENT_TEAM = X9UGXF7B42;
+				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = AsmrPlayer/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Whisper;
@@ -581,7 +629,7 @@
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.2;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.tokki.whisper;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.Whisper;
 				PRODUCT_NAME = Whisper;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;

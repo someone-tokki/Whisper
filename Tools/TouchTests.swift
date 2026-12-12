@@ -1,0 +1,373 @@
+import XCTest
+
+@MainActor
+final class TouchTests: XCTestCase {
+    private func launch(large: Bool = false, autoHide: Bool = false, works: Bool = false, language: String = "en") -> XCUIApplication {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(\(language))", "-AppleLocale", "en_US"]
+        if language == "zh-Hans" { app.launchArguments.append("--zh") }
+        if language == "ja" { app.launchArguments.append("--ja") }
+        if works { app.launchArguments.append("--works") }
+        if autoHide { app.launchArguments.append("--autoHide") }
+        if large {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        }
+        app.launch()
+        return app
+    }
+
+    private func openVideo(_ app: XCUIApplication) {
+        let sample = app.descendants(matching: .any)["Sample"].firstMatch
+        XCTAssertTrue(sample.waitForExistence(timeout: 8))
+        sample.tap()
+        XCTAssertTrue(app.buttons["video.playPause"].waitForExistence(timeout: 8))
+        sleep(1)
+    }
+
+    private func capture(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func testAudioTimelineAndIdle() throws {
+        let app = launch()
+        let mini = app.buttons["mini.expand"]
+        XCTAssertTrue(mini.waitForExistence(timeout: 4))
+        XCTAssertFalse(mini.isEnabled)
+        app.buttons["Silence"].firstMatch.tap()
+        XCTAssertTrue(mini.wait(for: \.isEnabled, toEqual: true, timeout: 4))
+        app.buttons["mini.playPause"].tap()
+        mini.tap()
+        let slider = app.sliders["timeline.slider"]
+        XCTAssertTrue(slider.waitForExistence(timeout: 4))
+        slider.adjust(toNormalizedSliderPosition: 0.65)
+        sleep(1)
+        let label = app.staticTexts["timeline.elapsed"].label
+        let seconds = try XCTUnwrap(label.split(separator: ":").last.flatMap { Int($0) })
+        XCTAssertTrue((33...44).contains(seconds), label)
+    }
+
+    func testDeleteConfirmation() {
+        let app = launch()
+        let row = app.buttons["ToDelete"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 4))
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let y = row.frame.midY - app.frame.minY
+        let start = origin.withOffset(.init(dx: app.frame.width * 0.78, dy: y))
+        let end = origin.withOffset(.init(dx: app.frame.width * 0.32, dy: y))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+        capture("DeleteAction")
+        app.buttons["Delete"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Delete this item?"].waitForExistence(timeout: 4))
+        let visible = app.buttons.matching(identifier: "Delete").allElementsBoundByIndex
+        let confirm = visible.first { $0.isHittable }
+        XCTAssertNotNil(confirm)
+        confirm?.tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 3))
+    }
+
+    func testAutoHideAndRestore() {
+        let app = launch(autoHide: true)
+        openVideo(app)
+        let button = app.buttons["video.playPause"]
+        XCTAssertTrue(button.waitForNonExistence(timeout: 6))
+        app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.45)).tap()
+        XCTAssertTrue(button.waitForExistence(timeout: 3))
+    }
+
+    func testVideoControls() {
+        let app = launch()
+        openVideo(app)
+        capture("Portrait")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(1)
+        capture("Landscape")
+        let button = app.buttons["video.playPause"]
+        for offset in [40.0, -40.0, 0.0] {
+            let before = button.label
+            button.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5))
+                .withOffset(.init(dx: offset, dy: 0)).tap()
+            XCTAssertNotEqual(button.label, before)
+        }
+        app.buttons["video.lock"].tap()
+        XCTAssertTrue(app.buttons["video.unlock"].waitForExistence(timeout: 2))
+        XCTAssertFalse(button.exists)
+        app.buttons["video.unlock"].tap()
+        app.buttons["video.close"].tap()
+        XCTAssertTrue(button.waitForNonExistence(timeout: 3))
+        let mini = app.buttons["mini.playPause"]
+        XCTAssertTrue(mini.waitForExistence(timeout: 3))
+        mini.tap()
+        mini.tap()
+        sleep(1)
+        XCTAssertFalse(button.exists)
+    }
+
+    func testSeekAndCaptions() throws {
+        let app = launch()
+        openVideo(app)
+        app.buttons["video.playPause"].tap()
+        let time = app.staticTexts["timeline.elapsed"]
+        let caption = app.staticTexts["Caption"].firstMatch
+        let slider = app.sliders["timeline.slider"]
+        XCTAssertTrue(caption.waitForExistence(timeout: 3))
+        XCTAssertLessThan(caption.frame.maxY, slider.frame.minY)
+        func current() throws -> Int {
+            let values = time.label.split(separator: ":").compactMap { Int($0) }
+            return try XCTUnwrap(values.last) + (values.dropLast().last ?? 0) * 60
+        }
+        let start = app.coordinate(withNormalizedOffset: .init(dx: 0.25, dy: 0.41))
+        let end = start.withOffset(.init(dx: 176, dy: 0))
+        for velocity in [48.0, 450.0] {
+            let before = try current()
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: XCUIGestureVelocity(rawValue: velocity),
+                        thenHoldForDuration: 0.1)
+            sleep(1)
+            let delta = try current() - before
+            XCTAssertTrue((4...6).contains(delta), "Seek changed by \(delta) seconds")
+        }
+        let beforeLock = try current()
+        app.buttons["video.lock"].tap()
+        start.doubleTap()
+        start.press(forDuration: 0.1, thenDragTo: end)
+        if !app.buttons["video.unlock"].isHittable { start.tap() }
+        app.buttons["video.unlock"].tap()
+        XCTAssertEqual(try current(), beforeLock)
+        app.buttons["video.options"].tap()
+        app.buttons["Subtitle Quick Tools"].tap()
+        let close = app.buttons["Close Subtitle Controls"]
+        XCTAssertTrue(close.waitForExistence(timeout: 3))
+        app.coordinate(withNormalizedOffset: .init(dx: 0.85, dy: 0.13)).doubleTap()
+        XCTAssertTrue(close.exists)
+        let offset = app.sliders["subtitle.position"]
+        offset.adjust(toNormalizedSliderPosition: 0)
+        close.tap()
+        XCTAssertEqual(try current(), beforeLock)
+        XCTAssertLessThan(caption.frame.maxY, slider.frame.minY)
+        start.tap()
+        XCTAssertTrue(time.waitForNonExistence(timeout: 3))
+        capture("CaptionHiddenControls")
+        XCTAssertTrue(app.frame.contains(caption.frame))
+    }
+
+    func testLargeVideoControls() {
+        let app = launch(large: true)
+        openVideo(app)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(1)
+        capture("Large")
+        for key in ["video.playPause", "video.close", "video.options", "video.lock"] {
+            XCTAssertTrue(app.buttons[key].isHittable, key)
+        }
+        app.buttons["video.playPause"].tap()
+        app.buttons["video.options"].tap()
+        XCTAssertTrue(app.buttons["Fit"].waitForExistence(timeout: 3))
+    }
+
+    func testSettingsBottomToggle() {
+        let app = launch()
+        app.buttons["Settings"].tap()
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'General'")).firstMatch.tap()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(1)
+        let start = app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.65))
+        let end = app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.18))
+        for _ in 0..<3 {
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+        }
+        sleep(1)
+        let toggle = app.switches["Other"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        capture("Settings")
+        XCTAssertLessThan(toggle.frame.maxY, app.buttons["Search"].frame.minY)
+        let before = toggle.value as? String
+        toggle.coordinate(withNormalizedOffset: .init(dx: 1, dy: 0.5)).withOffset(.init(dx: -20, dy: 0)).tap()
+        XCTAssertTrue(toggle.exists)
+        XCTAssertNotEqual(toggle.value as? String, before)
+    }
+}
+
+extension TouchTests {
+    func testSearchFilesAndPreview() {
+        let app = launch(works: true)
+        app.buttons["Search"].firstMatch.tap()
+        let input = app.searchFields.firstMatch
+        if !input.waitForExistence(timeout: 2) { app.swipeDown() }
+        XCTAssertTrue(input.waitForExistence(timeout: 3))
+        var previous: String?
+        func find(_ text: String, _ label: String) {
+            input.tap()
+            if previous != nil {
+                let clear = input.buttons["Clear text"].firstMatch
+                XCTAssertTrue(clear.waitForExistence(timeout: 2))
+                clear.tap()
+                input.tap()
+            }
+            input.typeText(text)
+            previous = text
+            XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", label))
+                .firstMatch.waitForExistence(timeout: 4), text)
+        }
+        find("03 Night.wav", "RJ990001 Night/SE")
+        find("RJ990002 Night", "RJ990002 Rain/SE")
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS 'RJ990001 Night/SE'")).firstMatch.exists)
+        find("Readme", "Readme, TXT")
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'Readme, TXT'")).firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Readme"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+    }
+}
+
+extension TouchTests {
+    func testWorkReaderAndClip() {
+        let app = launch(works: true)
+        let library = app.buttons["library.works"]
+        XCTAssertTrue(library.waitForExistence(timeout: 6))
+        library.tap()
+        let work = app.buttons.matching(NSPredicate(format: "label CONTAINS 'RJ990001 Night'")).firstMatch
+        XCTAssertTrue(work.waitForExistence(timeout: 6))
+        work.tap()
+        let song = app.buttons["03 Night"].firstMatch
+        XCTAssertTrue(song.waitForExistence(timeout: 4))
+        song.tap()
+        let mini = app.buttons["mini.expand"]
+        XCTAssertTrue(mini.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        mini.tap()
+        let reader = app.buttons["Script"].firstMatch
+        XCTAssertTrue(reader.waitForExistence(timeout: 4))
+        reader.tap()
+        let line = app.buttons.matching(NSPredicate(format:"label CONTAINS 'Quiet night'")).firstMatch
+        XCTAssertTrue(line.waitForExistence(timeout: 5))
+        capture("Reader")
+        line.tap()
+        let back = app.buttons["read.return"]
+        XCTAssertTrue(back.waitForExistence(timeout: 3))
+        back.tap()
+        app.buttons["read.bookmark"].tap()
+        let save = app.buttons["clip.save"].firstMatch
+        XCTAssertTrue(save.waitForExistence(timeout: 4))
+        save.tap()
+        app.buttons["read.clips"].tap()
+        XCTAssertTrue(app.buttons["Play in sequence"].waitForExistence(timeout: 4))
+        let clip = app.buttons.matching(NSPredicate(format: "label CONTAINS 'RJ990001 Night/SE'")).firstMatch
+        XCTAssertTrue(clip.waitForExistence(timeout: 3))
+        XCTAssertTrue(clip.label.contains("03 Night.wav"))
+    }
+}
+
+extension TouchTests {
+    func testSleepAndExtend() {
+        let app = launch()
+        let file = app.buttons["Silence"].firstMatch
+        XCTAssertTrue(file.waitForExistence(timeout: 5))
+        file.tap()
+        app.buttons["mini.expand"].tap()
+        let sleep = app.buttons["read.sleep"]
+        XCTAssertTrue(sleep.waitForExistence(timeout: 4))
+        sleep.tap()
+        app.buttons["sleep.start"].tap()
+        let extend = app.buttons["sleep.extend"].firstMatch
+        XCTAssertTrue(extend.waitForExistence(timeout: 4))
+        extend.tap()
+        capture("Bedtime")
+        app.buttons["sleep.close"].tap()
+        XCTAssertTrue(sleep.waitForExistence(timeout: 4))
+    }
+}
+
+extension TouchTests {
+    func testHoldToPreview() {
+        let app = launch()
+        let file = app.buttons["Silence"].firstMatch
+        XCTAssertTrue(file.waitForExistence(timeout: 5))
+        file.tap()
+        let current = app.buttons["mini.expand"]
+        XCTAssertTrue(current.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        let original = current.label
+        let button = app.buttons["preview.ToDelete.wav"].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 5))
+        button.press(forDuration: 1.1)
+        XCTAssertEqual(current.label, original)
+        XCTAssertTrue(button.label.hasPrefix("Preview"))
+        button.tap()
+        XCTAssertTrue(button.label.hasPrefix("Stop preview"))
+        button.tap()
+        XCTAssertTrue(button.label.hasPrefix("Preview"))
+        XCTAssertEqual(current.label, original)
+    }
+}
+
+extension TouchTests {
+    func testPrivacyAndMiniPlayer() {
+        let app = launch()
+        let file = app.buttons["Silence"].firstMatch
+        XCTAssertTrue(file.waitForExistence(timeout: 5))
+        file.tap()
+        let mini = app.buttons["mini.expand"]
+        XCTAssertTrue(mini.label.contains("Silence"))
+        app.buttons["Settings"].tap()
+        app.buttons["settings.privacy"].firstMatch.tap()
+        for id in ["privacy.display", "privacy.history"] {
+            let toggle = app.switches[id].firstMatch
+            XCTAssertTrue(toggle.waitForExistence(timeout: 4))
+            toggle.coordinate(withNormalizedOffset: .init(dx: 1, dy: 0.5))
+                .withOffset(.init(dx: -20, dy: 0)).tap()
+            XCTAssertEqual(toggle.value as? String, "1")
+        }
+        capture("Privacy")
+        app.buttons["Library"].tap()
+        XCTAssertTrue(mini.waitForExistence(timeout: 4))
+        XCTAssertTrue(mini.label.contains("Whisper"))
+        XCTAssertFalse(mini.label.contains("Silence"))
+    }
+
+    func testGalleryAndChineseWork() {
+        let app = launch(works: true, language: "zh-Hans")
+        let shelf = app.buttons["library.works"]
+        XCTAssertTrue(shelf.waitForExistence(timeout: 5))
+        XCTAssertEqual(shelf.label, "作品")
+        shelf.tap()
+        let work = app.buttons.matching(NSPredicate(format: "label CONTAINS 'RJ990001 Night'")).firstMatch
+        XCTAssertTrue(work.waitForExistence(timeout: 5))
+        work.tap()
+        let song = app.buttons["03 Night"].firstMatch
+        XCTAssertTrue(song.waitForExistence(timeout: 4))
+        song.tap()
+        let mini = app.buttons["mini.expand"]
+        let original = mini.label
+        app.buttons["works.gallery"].firstMatch.tap()
+        app.buttons["gallery.thumbnail.1"].tap()
+        XCTAssertTrue(app.navigationBars["2 / 2"].waitForExistence(timeout: 4))
+        capture("Gallery")
+        app.buttons["gallery.cover"].tap()
+        XCTAssertTrue(song.waitForExistence(timeout: 4))
+        XCTAssertEqual(mini.label, original)
+        capture("Work")
+        mini.tap()
+        let gallery = app.buttons["player.gallery"].firstMatch
+        XCTAssertTrue(gallery.waitForExistence(timeout: 4))
+        capture("ChineseCover")
+        gallery.tap()
+        XCTAssertTrue(app.navigationBars["2 / 2"].waitForExistence(timeout: 4))
+    }
+
+    func testJapaneseAudioLayout() {
+        let app = launch(language: "ja")
+        let file = app.buttons["Silence"].firstMatch
+        XCTAssertTrue(file.waitForExistence(timeout: 4))
+        file.tap()
+        app.buttons["mini.expand"].tap()
+        let night = app.buttons["read.sleep"]
+        XCTAssertTrue(night.waitForExistence(timeout: 5))
+        XCTAssertEqual(night.label, "おやすみ")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(1)
+        XCTAssertTrue(app.sliders["timeline.slider"].isHittable)
+        XCTAssertTrue(app.buttons["read.bookmark"].isHittable)
+        capture("JapaneseAudio")
+    }
+}

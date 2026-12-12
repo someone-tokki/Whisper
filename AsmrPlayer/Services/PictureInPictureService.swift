@@ -32,8 +32,6 @@ final class PictureInPictureService: NSObject, ObservableObject {
     private var currentTime: TimeInterval = 0
     private var isPlaybackPaused = true
     private var playbackRate: Float = 1
-    private var isHandlingRemoteSkip = false
-    private var shouldResumeAfterRemoteSkip = false
 
     override init() {
         super.init()
@@ -47,7 +45,7 @@ final class PictureInPictureService: NSObject, ObservableObject {
     func setVideoPlayerLayer(_ layer: AVPlayerLayer) {
         guard videoPlayerLayer !== layer else { return }
         videoPlayerLayer = layer
-        if activeKind == .video {
+        if activeKind == .video && !isStarting && !isActive && controller?.isPictureInPictureActive != true {
             controller = nil
             activeKind = nil
             isActive = false
@@ -105,7 +103,7 @@ final class PictureInPictureService: NSObject, ObservableObject {
     func handleMediaWillChange(from oldState: PlayerState, to newURL: URL) {
         guard isActive || isStarting || controller?.isPictureInPictureActive == true else { return }
 
-        if oldState.isVideo || MediaLibrary.isVideo(newURL) {
+        if isStarting || oldState.isVideo || MediaLibrary.isVideo(newURL) {
             stop()
             return
         }
@@ -356,7 +354,7 @@ final class PictureInPictureService: NSObject, ObservableObject {
                 )
             }
 
-            let hint = isPlaying ? "Whisper" : "已暂停"
+            let hint = isPlaying ? "Whisper" : L10n.string("已暂停")
             let hintRect = CGRect(x: size.width * 0.1, y: size.height * 0.78, width: size.width * 0.8, height: size.height * 0.08)
             hint.draw(with: hintRect, options: [.usesLineFragmentOrigin], attributes: hintAttributes, context: nil)
         }
@@ -517,8 +515,6 @@ final class PictureInPictureService: NSObject, ObservableObject {
         resetAudioSubtitleLayerForReuse(removeImage: true)
         isActive = false
         isStarting = false
-        isHandlingRemoteSkip = false
-        shouldResumeAfterRemoteSkip = false
         statusHandler?(false)
     }
 }
@@ -526,6 +522,10 @@ final class PictureInPictureService: NSObject, ObservableObject {
 extension PictureInPictureService: @preconcurrency AVPictureInPictureControllerDelegate {
     func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         DispatchQueue.main.async { [weak self] in
+            guard self?.controller === pictureInPictureController else {
+                pictureInPictureController.stopPictureInPicture()
+                return
+            }
             self?.isStarting = false
             self?.isActive = true
             self?.statusHandler?(true)
@@ -536,6 +536,7 @@ extension PictureInPictureService: @preconcurrency AVPictureInPictureControllerD
         _ pictureInPictureController: AVPictureInPictureController,
         failedToStartPictureInPictureWithError error: Error
     ) {
+        guard controller === pictureInPictureController else { return }
         let nsError = error as NSError
         reportError(L10n.format("无法开启画中画：%@（%@ %d）", error.localizedDescription, nsError.domain, nsError.code))
         DispatchQueue.main.async { [weak self] in
@@ -572,9 +573,7 @@ extension PictureInPictureService: @preconcurrency AVPictureInPictureControllerD
 extension PictureInPictureService: @preconcurrency AVPictureInPictureSampleBufferPlaybackDelegate {
     func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, setPlaying playing: Bool) {
         DispatchQueue.main.async { [weak self] in
-            if self?.isHandlingRemoteSkip == true, playing == false, self?.shouldResumeAfterRemoteSkip == true {
-                return
-            }
+            guard self?.controller === pictureInPictureController else { return }
             playing ? self?.playHandler?() : self?.pauseHandler?()
         }
     }
@@ -609,26 +608,9 @@ extension PictureInPictureService: @preconcurrency AVPictureInPictureSampleBuffe
         completion: @escaping () -> Void
     ) {
         DispatchQueue.main.async { [weak self] in
-            guard let self else {
-                completion()
-                return
-            }
-            let wasPlaying = !self.isPlaybackPaused || self.latestState?.isPlaying == true
-            self.isHandlingRemoteSkip = true
-            self.shouldResumeAfterRemoteSkip = wasPlaying
+            defer { completion() }
+            guard let self, self.controller === pictureInPictureController, skipInterval.seconds.isFinite else { return }
             self.skipHandler?(skipInterval.seconds)
-            if wasPlaying {
-                self.isPlaybackPaused = false
-                self.playHandler?()
-            }
-            completion()
-
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(400))
-                guard !Task.isCancelled else { return }
-                self?.isHandlingRemoteSkip = false
-                self?.shouldResumeAfterRemoteSkip = false
-            }
         }
     }
 

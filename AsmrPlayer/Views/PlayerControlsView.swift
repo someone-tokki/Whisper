@@ -4,12 +4,13 @@ import UIKit
 struct PlayerControlsView: View {
     @EnvironmentObject private var player: PlayerViewModel
     @State private var showMoreControls = false
+    var compact = false
 
     var body: some View {
-        VStack(spacing: 22) {
-            progressControl
+        VStack(spacing: compact ? 4 : 16) {
+            PlaybackTimeline(isVideo: false)
             transportControls
-            volumeControl
+            if !compact { volumeControl }
         }
         .sheet(isPresented: $showMoreControls) {
             PlayerMoreControlsView()
@@ -17,59 +18,6 @@ struct PlayerControlsView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
-    }
-
-    private var progressControl: some View {
-        VStack(spacing: 7) {
-            if player.state.hasKnownDuration {
-                PlaybackProgressSlider(
-                    progress: playbackProgress,
-                    minimumTrackTintColor: .systemYellow,
-                    feedback: .init(
-                        duration: player.state.duration,
-                        currentTime: player.state.currentTime
-                    ),
-                    onEditingBegan: {},
-                    onProgressChanged: { _ in },
-                    onEditingEnded: { shouldCommit, progress in
-                        guard shouldCommit else { return }
-                        let target = playbackTarget(for: progress)
-                        player.seek(to: target)
-                    }
-                )
-                .frame(height: 44)
-
-                HStack {
-                    Text(player.formattedTime(player.state.currentTime))
-                    Spacer()
-                    Text("-\(player.formattedTime(player.state.remainingPlaybackTime ?? 0))")
-                }
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-            } else {
-                ProgressView()
-                    .progressViewStyle(.linear)
-                    .accessibilityLabel("正在获取媒体时长")
-
-                HStack {
-                    Text(player.formattedTime(player.state.currentTime))
-                    Spacer()
-                    Text("正在获取时长")
-                }
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private var playbackProgress: Double {
-        guard player.state.duration.isFinite, player.state.duration > 0 else { return 0 }
-        return min(max(player.state.currentTime / player.state.duration, 0), 1)
-    }
-
-    private func playbackTarget(for progress: Double) -> TimeInterval {
-        let safeProgress = progress.isFinite ? min(max(progress, 0), 1) : 0
-        return safeProgress * player.state.duration
     }
 
     private var transportControls: some View {
@@ -219,7 +167,7 @@ struct PlayerControlsView: View {
     }
 
     private var playPauseAccessibilityLabel: String {
-        player.state.playbackPhase == .buffering ? "正在缓冲，点按暂停" : (player.state.isPlaying ? "暂停" : "播放")
+        player.state.playPauseLabel
     }
 
     private func transportButton(_ systemName: String, size: CGFloat, action: @escaping () -> Void) -> some View {
@@ -251,21 +199,71 @@ struct PlayerControlsView: View {
     }
 }
 
+struct PlaybackTimeline: View {
+    @EnvironmentObject private var player: PlayerViewModel
+    let isVideo: Bool
+    var onEditingBegan: () -> Void = {}
+    var onEditingEnded: () -> Void = {}
+
+    var body: some View {
+        let state = player.state
+        let token = player.activeDurationToken
+        VStack(spacing: 7) {
+            if state.playbackPhase == .failed {
+                Button("播放失败，点按重试") { player.togglePlay() }
+                    .buttonStyle(.bordered)
+            } else if state.sourceURL == nil {
+                Text("选择一个文件开始播放")
+            } else {
+                if state.hasKnownDuration {
+                    PlaybackProgressSlider(
+                        progress: state.currentTime / state.duration,
+                        minimumTrackTintColor: isVideo ? .white : .systemYellow,
+                        feedback: .init(duration: state.duration, currentTime: state.currentTime),
+                        onEditingBegan: onEditingBegan,
+                        onEditingEnded: { target in
+                            if let target, player.activeDurationToken == token { player.seek(to: target) }
+                            onEditingEnded()
+                        }
+                    )
+                    .id(token)
+                    .frame(height: 44)
+                } else {
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                        .tint(isVideo ? .white : .accentColor)
+                        .accessibilityLabel("正在获取媒体时长")
+                }
+                HStack {
+                    Text(MediaMetadataFormatter.time(state.currentTime))
+                        .accessibilityIdentifier("timeline.elapsed")
+                    Spacer()
+                    if let remaining = state.remainingPlaybackTime {
+                        Text("-\(MediaMetadataFormatter.time(remaining))")
+                    } else {
+                        Text("正在获取时长")
+                    }
+                }
+                .font(.caption.monospacedDigit().weight(isVideo ? .medium : .regular))
+                .foregroundStyle(isVideo ? Color.white.opacity(0.82) : Color.secondary)
+            }
+        }
+    }
+}
+
 /// A stable UIKit-backed scrubber. While a touch is active, SwiftUI state
 /// updates never write back into UISlider and therefore cannot interrupt its
 /// tracking lifecycle.
 struct PlaybackProgressSlider: UIViewRepresentable {
     let progress: Double
     let minimumTrackTintColor: UIColor
-    var feedback: Feedback?
+    let feedback: Feedback
     let onEditingBegan: () -> Void
-    let onProgressChanged: (Double) -> Void
-    let onEditingEnded: (_ shouldCommit: Bool, _ progress: Double) -> Void
+    let onEditingEnded: (TimeInterval?) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
             onEditingBegan: onEditingBegan,
-            onProgressChanged: onProgressChanged,
             onEditingEnded: onEditingEnded,
             feedback: feedback
         )
@@ -276,6 +274,8 @@ struct PlaybackProgressSlider: UIViewRepresentable {
         slider.minimumValue = 0
         slider.maximumValue = 1
         slider.isContinuous = true
+        slider.accessibilityIdentifier = "timeline.slider"
+        slider.accessibilityLabel = L10n.string("播放进度")
         slider.minimumTrackTintColor = minimumTrackTintColor
         slider.addTarget(context.coordinator, action: #selector(Coordinator.touchDown(_:)), for: .touchDown)
         slider.addTarget(context.coordinator, action: #selector(Coordinator.valueChanged(_:)), for: .valueChanged)
@@ -290,7 +290,6 @@ struct PlaybackProgressSlider: UIViewRepresentable {
 
     func updateUIView(_ slider: UISlider, context: Context) {
         context.coordinator.onEditingBegan = onEditingBegan
-        context.coordinator.onProgressChanged = onProgressChanged
         context.coordinator.onEditingEnded = onEditingEnded
         context.coordinator.feedback = feedback
         slider.minimumTrackTintColor = minimumTrackTintColor
@@ -298,87 +297,66 @@ struct PlaybackProgressSlider: UIViewRepresentable {
         guard !slider.isTracking else { return }
         let safeProgress = progress.isFinite ? min(max(progress, 0), 1) : 0
         slider.setValue(Float(safeProgress), animated: false)
+        slider.accessibilityValue = MediaMetadataFormatter.time(feedback.currentTime)
     }
 
     @MainActor
     final class Coordinator: NSObject {
         var onEditingBegan: () -> Void
-        var onProgressChanged: (Double) -> Void
-        var onEditingEnded: (_ shouldCommit: Bool, _ progress: Double) -> Void
-        var feedback: Feedback?
-        private var isEditing = false
-        private var feedbackDuration: TimeInterval = 0
-        private var feedbackStartTime: TimeInterval = 0
+        var onEditingEnded: (TimeInterval?) -> Void
+        var feedback: Feedback
+        private var scrub = PlaybackScrubState()
+        private var start: Feedback?
         private weak var feedbackWindow: UIWindow?
 
-        init(
-            onEditingBegan: @escaping () -> Void,
-            onProgressChanged: @escaping (Double) -> Void,
-            onEditingEnded: @escaping (_ shouldCommit: Bool, _ progress: Double) -> Void,
-            feedback: Feedback?
-        ) {
+        init(onEditingBegan: @escaping () -> Void, onEditingEnded: @escaping (TimeInterval?) -> Void,
+             feedback: Feedback) {
             self.onEditingBegan = onEditingBegan
-            self.onProgressChanged = onProgressChanged
             self.onEditingEnded = onEditingEnded
             self.feedback = feedback
         }
 
         @objc func touchDown(_ slider: UISlider) {
-            beginEditingIfNeeded(slider: slider)
-        }
-
-        @objc func valueChanged(_ slider: UISlider) {
-            beginEditingIfNeeded(slider: slider)
-            updateFeedback(progress: Double(slider.value))
-            onProgressChanged(Double(slider.value))
-        }
-
-        func trackingFinished(_ slider: UISlider, shouldCommit: Bool) {
-            guard isEditing else { return }
-            onProgressChanged(Double(slider.value))
-            finishEditing(shouldCommit: shouldCommit, progress: Double(slider.value))
-        }
-
-        private func beginEditingIfNeeded(slider: UISlider) {
-            guard !isEditing else { return }
-            isEditing = true
-            if let feedback {
-                feedbackDuration = feedback.duration
-                feedbackStartTime = feedback.currentTime
-                feedbackWindow = slider.window
-                updateFeedback(progress: Double(slider.value))
-            }
+            guard !scrub.isSeeking else { return }
+            start = feedback
+            feedbackWindow = slider.window
+            scrub.begin(at: feedback.currentTime, duration: feedback.duration)
             onEditingBegan()
         }
 
-        private func finishEditing(shouldCommit: Bool, progress: Double) {
-            guard isEditing else { return }
-            isEditing = false
-            dismissFeedback()
-            onEditingEnded(shouldCommit, progress)
-        }
-
-        private func updateFeedback(progress: Double) {
-            guard feedbackDuration.isFinite,
-                  feedbackDuration > 0,
-                  let feedbackWindow else { return }
-            let safeProgress = progress.isFinite ? min(max(progress, 0), 1) : 0
-            let target = safeProgress * feedbackDuration
-            PlaybackSeekFeedbackOverlay.show(
-                in: feedbackWindow,
-                target: target,
-                duration: feedbackDuration,
-                delta: target - feedbackStartTime
-            )
-        }
-
-        private func dismissFeedback() {
+        @objc func valueChanged(_ slider: UISlider) {
+            // VoiceOver and keyboard adjustments may have no touch tracking cycle.
+            let discrete = !slider.isTracking && !scrub.isSeeking
+            touchDown(slider)
+            guard let start else { return }
+            let target = scrub.update(progress: Double(slider.value), duration: start.duration)
+            slider.accessibilityValue = MediaMetadataFormatter.time(target)
             if let feedbackWindow {
-                PlaybackSeekFeedbackOverlay.dismiss(in: feedbackWindow, after: 0.55)
+                PlaybackSeekFeedbackOverlay.show(in: feedbackWindow, target: target,
+                                                 duration: start.duration, delta: target - start.currentTime)
             }
+            if discrete { trackingFinished(slider, shouldCommit: true) }
+        }
+
+        func trackingFinished(_ slider: UISlider, shouldCommit: Bool) {
+            guard let start, scrub.isSeeking else { return }
+            let target: TimeInterval?
+            if shouldCommit {
+                scrub.update(progress: Double(slider.value), duration: start.duration)
+                target = scrub.finish(duration: start.duration)
+            } else {
+                scrub.cancel()
+                slider.setValue(Float(scrub.progress(currentTime: feedback.currentTime, duration: feedback.duration)),
+                                animated: false)
+                slider.accessibilityValue = MediaMetadataFormatter.time(feedback.currentTime)
+                target = nil
+            }
+            if let feedbackWindow {
+                PlaybackSeekFeedbackOverlay.dismiss(in: feedbackWindow, after: shouldCommit ? 0.55 : 0)
+            }
+            self.start = nil
             feedbackWindow = nil
-            feedbackDuration = 0
-            feedbackStartTime = 0
+            onEditingEnded(target)
         }
     }
 
@@ -522,7 +500,7 @@ private final class PlaybackSliderFeedbackView: UIView {
         removalWorkItem?.cancel()
         layer.removeAllAnimations()
         alpha = 1
-        timeLabel.text = "\(Self.format(target)) / \(Self.format(duration))"
+        timeLabel.text = "\(MediaMetadataFormatter.time(target)) / \(MediaMetadataFormatter.time(duration))"
         deltaLabel.text = String(format: "%+.1fs", delta)
     }
 
@@ -553,30 +531,6 @@ private final class PlaybackSliderFeedbackView: UIView {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
     }
 
-    private static func format(_ interval: TimeInterval) -> String {
-        let total = max(0, Int(interval.rounded()))
-        let hours = total / 3600
-        let minutes = (total % 3600) / 60
-        let seconds = total % 60
-        if hours > 0 {
-            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
-        }
-        return String(format: "%02d:%02d", minutes, seconds)
-    }
-}
-
-struct PlayerMoreControlsButton: View {
-    @Binding var showMoreControls: Bool
-
-    var body: some View {
-        Button {
-            showMoreControls = true
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.title3.weight(.semibold))
-        }
-        .accessibilityLabel("更多播放选项")
-    }
 }
 
 struct PlayerMoreControlsView: View {
@@ -594,6 +548,19 @@ struct PlayerMoreControlsView: View {
                 VStack(spacing: 18) {
                     subtitleCard
                     rateCard
+                    if !player.state.isVideo {
+                        controlCard {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Toggle("左右声道互换", isOn: Binding(get: { player.swapRequested }, set: player.setSwap))
+                                    .accessibilityIdentifier("audio.swap")
+                                if let reason = player.swapStatus {
+                                    Text(reason).font(.caption).foregroundStyle(.secondary)
+                                } else if player.swapActive {
+                                    Text("双声道已互换").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
                     subtitleOffsetCard
                     sleepTimerCard
                 }
@@ -633,7 +600,7 @@ struct PlayerMoreControlsView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("外挂字幕")
                             .font(.headline)
-                        Text(player.state.subtitleURL?.lastPathComponent ?? "加载字幕文件")
+                        Text(player.state.subtitleURL?.lastPathComponent ?? L10n.string("加载字幕文件"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -711,6 +678,10 @@ struct PlayerMoreControlsView: View {
 
                 VStack(spacing: 8) {
                     Slider(value: $timerMinutes, in: 5...180, step: 5)
+                    if let current = player.state.sleepTimerDuration, current != timerMinutes * 60 {
+                        Button("应用新时长") { player.setSleepTimer(duration: timerMinutes * 60) }
+                            .buttonStyle(.bordered)
+                    }
 
                     HStack {
                         Text(L10n.minuteCount(5))
@@ -817,9 +788,9 @@ struct PlayerMoreControlsView: View {
 
     private var sleepTimerStatusText: String {
         guard let remaining = player.state.remainingSleepTime else {
-            return "未开启"
+            return L10n.string("未开启")
         }
-        return L10n.format("剩余 %@", player.formattedTime(remaining))
+        return L10n.format("剩余 %@", MediaMetadataFormatter.time(remaining))
     }
 
     private func controlCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
@@ -855,9 +826,9 @@ struct PlayerMoreControlsView: View {
     }
 
     private var timerActionLabel: String {
-        if player.state.isSleepTimerRunning { return "暂停睡眠定时" }
-        if player.state.isSleepTimerPaused { return "继续睡眠定时" }
-        return "开始睡眠定时"
+        if player.state.isSleepTimerRunning { return L10n.string("暂停睡眠定时") }
+        if player.state.isSleepTimerPaused { return L10n.string("继续睡眠定时") }
+        return L10n.string("开始睡眠定时")
     }
 
     private func rateLabel(_ rate: Float) -> String {

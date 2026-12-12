@@ -5,6 +5,10 @@ import SwiftUI
 final class AppSettings: ObservableObject {
     static let shared = AppSettings()
 
+    @Published var noHistory: Bool { didSet { save(noHistory, for: "audio.noHistory") } }
+    @Published var privateDisplay: Bool { didSet { save(privateDisplay, for: "audio.privateDisplay") } }
+    @Published var libraryLock: Bool { didSet { save(libraryLock, for: "audio.libraryLock") } }
+    @Published var fadeSeconds: Double { didSet { save(fadeSeconds, for: "audio.fadeSeconds") } }
     @Published var theme: AppTheme { didSet { save(theme.rawValue, for: Keys.theme) } }
     @Published var appLanguage: AppLanguage { didSet { save(appLanguage.rawValue, for: Keys.appLanguage) } }
     @Published var searchFilters: Set<SearchFilter> { didSet { save(searchFilters.map(\.rawValue), for: Keys.searchFilters) } }
@@ -27,13 +31,17 @@ final class AppSettings: ObservableObject {
 
     private let defaults: UserDefaults
 
-    private init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        noHistory = defaults.bool(forKey: "audio.noHistory")
+        privateDisplay = defaults.bool(forKey: "audio.privateDisplay")
+        libraryLock = defaults.bool(forKey: "audio.libraryLock")
+        fadeSeconds = defaults.double(forKey: "audio.fadeSeconds")
         theme = AppTheme(rawValue: defaults.string(forKey: Keys.theme) ?? "") ?? .system
         appLanguage = AppLanguage(rawValue: defaults.string(forKey: Keys.appLanguage) ?? "") ?? .system
         let filterValues = defaults.stringArray(forKey: Keys.searchFilters) ?? SearchFilter.defaultSet.map(\.rawValue)
         let filters = Set(filterValues.compactMap(SearchFilter.init(rawValue:)))
-        searchFilters = filters.isEmpty ? SearchFilter.defaultSet : filters
+        searchFilters = filters.isEmpty && !filterValues.isEmpty ? SearchFilter.defaultSet : filters
         autoHideVideoControls = defaults.object(forKey: Keys.autoHideVideoControls) as? Bool ?? true
         skipForwardSeconds = defaults.object(forKey: Keys.skipForwardSeconds) as? Double ?? 15
         skipBackwardSeconds = defaults.object(forKey: Keys.skipBackwardSeconds) as? Double ?? 5

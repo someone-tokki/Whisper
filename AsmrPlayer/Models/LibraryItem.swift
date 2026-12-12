@@ -36,6 +36,16 @@ enum MediaMetadataFormatter {
         return formatter
     }()
 
+    static func time(_ interval: TimeInterval) -> String {
+        guard interval.isFinite, interval > 0, interval.rounded() < Double(Int.max) else { return "00:00" }
+        let total = Int(interval.rounded())
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let seconds = total % 60
+        if hours > 0 { return String(format: "%d:%02d:%02d", hours, minutes, seconds) }
+        return String(format: "%02d:%02d", minutes, seconds)
+    }
+
     static func fileSize(_ bytes: Int64) -> String {
         byteFormatter.string(fromByteCount: bytes)
     }
@@ -87,6 +97,35 @@ enum L10n {
 
 enum FolderNameValidator {
     static func isValid(_ name: String) -> Bool {
-        !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !value.isEmpty && !value.hasPrefix(".") && !value.contains("/")
+            && value.rangeOfCharacter(from: .controlCharacters) == nil
+    }
+}
+
+// The operation journal contains paths only. Each store is atomically written
+// and can replay the same component-boundary mapping after an interruption.
+struct LibraryChange: Codable {
+    let source: String
+    let destination: String?
+
+    init(_ url: URL, movingTo target: URL? = nil) {
+        source = url.standardizedFileURL.path
+        destination = target?.standardizedFileURL.path
+    }
+
+    func includes(_ path: String) -> Bool {
+        path == source || path.hasPrefix(source + "/")
+    }
+
+    func mapped(_ path: String) -> String? {
+        guard includes(path) else { return path }
+        return destination.map { $0 + path.dropFirst(source.count) }
+    }
+
+    func mappedURL(_ url: URL) -> URL? {
+        let path = url.standardizedFileURL.path
+        guard includes(path) else { return url }
+        return mapped(path).map { URL(fileURLWithPath: $0, isDirectory: url.hasDirectoryPath) }
     }
 }

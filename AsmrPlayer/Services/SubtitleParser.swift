@@ -8,9 +8,9 @@ enum SubtitleParser {
         var errorDescription: String? {
             switch self {
             case .unsupportedEncoding:
-                "字幕文件编码无法识别"
+                L10n.string("字幕文件编码无法识别")
             case .empty:
-                "字幕文件没有可用内容"
+                L10n.string("字幕文件没有可用内容")
             }
         }
     }
@@ -34,7 +34,9 @@ enum SubtitleParser {
         case "ass", "ssa":
             cues = parseASS(text)
         default:
-            cues = parseSRT(text) + parseWebVTT(text) + parseLRC(text) + parseASS(text)
+            // VTT already parses SRT timing blocks. Stop at the first usable format.
+            let parsers = [parseWebVTT, parseLRC, parseASS]
+            cues = parsers.lazy.map { $0(text) }.first { !$0.isEmpty } ?? []
         }
 
         let sorted = cues.sorted { $0.start < $1.start }
@@ -112,10 +114,12 @@ enum SubtitleParser {
             }
         }
 
-        let sorted = timedLines.sorted { $0.0 < $1.0 }
-        return sorted.enumerated().map { index, item in
-            let nextStart = index + 1 < sorted.count ? sorted[index + 1].0 : item.0 + 4
-            return SubtitleCue(index: 0, start: item.0, end: max(item.0 + 1.5, nextStart), text: item.1)
+        let byStart = Dictionary(grouping: timedLines, by: { $0.0 })
+        let times = byStart.keys.sorted()
+        return times.enumerated().map { index, start in
+            let end = index + 1 < times.count ? times[index + 1] : start + 4
+            let text = byStart[start, default: []].map { $0.1 }.joined(separator: "\n")
+            return SubtitleCue(index: 0, start: start, end: end, text: text)
         }
     }
 

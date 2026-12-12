@@ -199,25 +199,7 @@ enum ChromeScrollAction: Equatable {
 }
 
 struct ChromeScrollTracker {
-    private var lastOffset: CGFloat?
     private var accumulatedDelta: CGFloat = 0
-
-    mutating func update(offset: CGFloat, isInteractionLocked: Bool, isCompact: Bool) -> ChromeScrollAction {
-        if isInteractionLocked {
-            lastOffset = offset
-            accumulatedDelta = 0
-            return .none
-        }
-
-        guard let lastOffset else {
-            self.lastOffset = offset
-            return .none
-        }
-
-        let delta = offset - lastOffset
-        self.lastOffset = offset
-        return update(delta: delta, isInteractionLocked: false, isCompact: isCompact)
-    }
 
     mutating func update(delta: CGFloat, isInteractionLocked: Bool, isCompact: Bool) -> ChromeScrollAction {
         if isInteractionLocked {
@@ -233,24 +215,19 @@ struct ChromeScrollTracker {
         }
 
         if !isCompact, delta <= -Self.fastCompactDelta || accumulatedDelta <= -Self.compactThreshold {
-            reset(keepLastOffset: true)
+            reset()
             return .compact
         }
 
         if isCompact, delta >= Self.fastExpandDelta || accumulatedDelta >= Self.expandThreshold {
-            reset(keepLastOffset: true)
+            reset()
             return .expand
         }
 
         return .none
     }
 
-    mutating func reset(keepLastOffset: Bool = false) {
-        if !keepLastOffset {
-            lastOffset = nil
-        }
-        accumulatedDelta = 0
-    }
+    mutating func reset() { accumulatedDelta = 0 }
 
     private static let noiseThreshold: CGFloat = 0.35
     private static let compactThreshold: CGFloat = 18
@@ -259,7 +236,25 @@ struct ChromeScrollTracker {
     private static let fastExpandDelta: CGFloat = 16
 }
 
-struct ChromeLinkedPanObserver: UIViewRepresentable {
+struct BottomChromeScrollObserver: View {
+    @Binding var isCompact: Bool
+    let locked: Bool
+    @State private var tracker = ChromeScrollTracker()
+
+    var body: some View {
+        ChromeLinkedPanObserver(onDelta: { delta in
+            let action = tracker.update(delta: delta, isInteractionLocked: locked, isCompact: isCompact)
+            guard action != .none else { return }
+            withAnimation(.interactiveSpring(response: 0.32, dampingFraction: 0.9, blendDuration: 0.08)) {
+                isCompact = action == .compact
+            }
+        }, onEnded: { tracker.reset() })
+        .frame(width: 0, height: 0)
+        .onChange(of: isCompact) { _, _ in tracker.reset() }
+    }
+}
+
+private struct ChromeLinkedPanObserver: UIViewRepresentable {
     let onDelta: (CGFloat) -> Void
     let onEnded: () -> Void
 
@@ -440,29 +435,6 @@ struct MiniPlayerFramePreferenceKey: PreferenceKey {
         if next.width > 1, next.height > 1 {
             value = next
         }
-    }
-}
-
-struct ChromeScrollOffsetPreferenceKey: PreferenceKey {
-    static let defaultValue: CGFloat = .zero
-
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
-    }
-}
-
-struct ChromeLinkedScrollOffsetReader: View {
-    let coordinateSpaceName: String
-
-    var body: some View {
-        GeometryReader { proxy in
-            Color.clear
-                .preference(
-                    key: ChromeScrollOffsetPreferenceKey.self,
-                    value: proxy.frame(in: .named(coordinateSpaceName)).minY
-                )
-        }
-        .frame(height: 0)
     }
 }
 

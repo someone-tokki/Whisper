@@ -21,7 +21,8 @@ final class VideoMetadataStore: ObservableObject {
 
     private let fileManager = FileManager.default
     private let thumbnailDirectory: URL
-    private var loading: Set<URL> = []
+    private var loading: [URL: UUID] = [:]
+    private var versions: [URL: String] = [:]
     private let imageCache = NSCache<NSURL, UIImage>()
 
     private init() {
@@ -33,29 +34,43 @@ final class VideoMetadataStore: ObservableObject {
     }
 
     func loadIfNeeded(for url: URL) {
-        guard MediaLibrary.isVideo(url), cache[url] == nil, !loading.contains(url) else { return }
-        loading.insert(url)
+        guard MediaLibrary.isVideo(url) else { return }
+        let version = Self.cacheKey(url)
+        if versions[url] != version { remove(for: url) }
+        guard cache[url] == nil, loading[url] == nil else { return }
+        let token = UUID()
+        versions[url] = version
+        loading[url] = token
         let thumbnailDirectory = self.thumbnailDirectory
         Task {
             let generated = await Task.detached(priority: .utility) {
                 await Self.generateMetadata(for: url, thumbnailDirectory: thumbnailDirectory)
             }.value
 
+            guard loading[url] == token else { return }
             if let thumbnailURL = generated.metadata.thumbnailURL,
                let thumbnailData = generated.thumbnailData,
                let image = UIImage(data: thumbnailData) {
                 imageCache.setObject(image, forKey: thumbnailURL as NSURL)
             }
             cache[url] = generated.metadata
-            loading.remove(url)
+            loading[url] = nil
         }
     }
 
     func remove(for url: URL) {
-        cache.removeValue(forKey: url)
-        let thumb = Self.thumbnailURL(for: url, directory: thumbnailDirectory)
-        imageCache.removeObject(forKey: thumb as NSURL)
-        try? fileManager.removeItem(at: thumb)
+        loading[url] = nil
+        versions[url] = nil
+        if let thumb = cache.removeValue(forKey: url)?.thumbnailURL {
+            imageCache.removeObject(forKey: thumb as NSURL)
+            try? fileManager.removeItem(at: thumb)
+        }
+    }
+
+    func apply(_ change: LibraryChange) {
+        for url in Array(versions.keys) where change.includes(url.standardizedFileURL.path) {
+            remove(for: url)
+        }
     }
 
     func cachedThumbnail(for url: URL) -> UIImage? {
@@ -114,8 +129,16 @@ final class VideoMetadataStore: ObservableObject {
         }
     }
 
+    nonisolated static func cacheKey(_ url: URL) -> String {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let version = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let size = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
+        let inode = (attributes?[.systemFileNumber] as? NSNumber)?.int64Value ?? 0
+        return "\(url.standardizedFileURL.path)|\(version)|\(size)|\(inode)"
+    }
+
     private static func thumbnailURL(for url: URL, directory: URL) -> URL {
-        let digest = SHA256.hash(data: Data(url.standardizedFileURL.path.utf8))
+        let digest = SHA256.hash(data: Data(cacheKey(url).utf8))
             .map { String(format: "%02x", $0) }
             .joined()
         return directory.appendingPathComponent("\(digest).jpg")

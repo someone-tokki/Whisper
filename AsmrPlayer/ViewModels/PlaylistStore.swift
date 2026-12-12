@@ -1,5 +1,4 @@
 import Foundation
-import SwiftUI
 
 @MainActor
 final class PlaylistStore: ObservableObject {
@@ -7,165 +6,126 @@ final class PlaylistStore: ObservableObject {
     @Published var errorMessage: String?
     @Published var statusMessage: String?
 
-    private let fileManager = FileManager.default
+    weak var player: PlayerViewModel?
     private let storageURL: URL
+    private var readFailure: String?
+    private let write: (Data, URL) throws -> Void
 
-    init() {
-        storageURL = AppStorageLocation.applicationSupportDirectory
-            .appendingPathComponent("playlists.json")
-        load()
+    init(directory: URL = AppStorageLocation.applicationSupportDirectory,
+         write: @escaping (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }) {
+        storageURL = directory.appendingPathComponent("playlists.json")
+        self.write = write
+        refresh()
     }
 
     func refresh() {
-        load()
+        do {
+            let data = try Data(contentsOf: storageURL)
+            playlists = try JSONDecoder().decode([Playlist].self, from: data)
+            readFailure = nil
+            errorMessage = nil
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile && playlists.isEmpty {
+            readFailure = nil
+        } catch {
+            readFailure = L10n.format("无法读取播放列表：%@", error.localizedDescription)
+            errorMessage = readFailure
+        }
     }
 
     func playlist(id: UUID) -> Playlist? {
         playlists.first { $0.id == id }
     }
 
-    func createPlaylist(name rawName: String, note rawNote: String) -> Playlist? {
+    func createPlaylist(name rawName: String, note: String) -> Playlist? {
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let note = rawNote.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return nil }
-
-        let playlist = Playlist(
-            name: uniquePlaylistName(for: name),
-            note: note,
-            itemPaths: []
-        )
-        playlists.insert(playlist, at: 0)
-        save()
-        setStatusMessage("已创建播放列表")
-        return playlist
+        let list = Playlist(name: uniqueName(name), note: note.trimmingCharacters(in: .whitespacesAndNewlines), itemPaths: [])
+        return commit([list] + playlists, message: L10n.string("已创建播放列表")) ? list : nil
     }
 
-    func updatePlaylist(id: UUID, name rawName: String, note rawNote: String) {
-        guard let index = playlists.firstIndex(where: { $0.id == id }) else { return }
+    @discardableResult
+    func updatePlaylist(id: UUID, name rawName: String, note: String) -> Bool {
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let note = rawNote.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return }
-
-        playlists[index].name = uniquePlaylistName(for: name, excluding: id)
-        playlists[index].note = note
-        playlists[index].updatedAt = .now
-        save()
+        guard !name.isEmpty else { return false }
+        return edit(id) { list in
+            list.name = uniqueName(name, excluding: id)
+            list.note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+            return nil
+        }
     }
 
-    func deletePlaylist(id: UUID) {
-        guard let index = playlists.firstIndex(where: { $0.id == id }) else { return }
-        playlists.remove(at: index)
-        save()
-        setStatusMessage("已删除播放列表")
+    @discardableResult
+    func deletePlaylist(id: UUID) -> Bool {
+        deletePlaylists(ids: [id])
     }
 
-    func deletePlaylists(ids: [UUID]) {
-        guard !ids.isEmpty else { return }
-        playlists.removeAll { ids.contains($0.id) }
-        save()
-        setStatusMessage(L10n.count("deleted_playlist_count", ids.count))
+    @discardableResult
+    func deletePlaylists(ids: [UUID]) -> Bool {
+        let removed = Set(ids)
+        let next = playlists.filter { !removed.contains($0.id) }
+        return commit(next, message: L10n.count("deleted_playlist_count", playlists.count - next.count))
     }
 
-    func addMedia(to playlistID: UUID, urls: [URL]) {
-        guard let index = playlists.firstIndex(where: { $0.id == playlistID }) else { return }
-        let normalized = Set(playlists[index].itemPaths)
-        let additions = urls
-            .map { $0.standardizedFileURL.path }
-            .filter { !normalized.contains($0) }
-
-        guard !additions.isEmpty else { return }
-        playlists[index].itemPaths.append(contentsOf: additions)
-        playlists[index].updatedAt = .now
-        save()
-        setStatusMessage(L10n.count("added_media_count", additions.count))
+    @discardableResult
+    func addMedia(to id: UUID, urls: [URL]) -> Bool {
+        edit(id) { list in
+            let count = list.itemPaths.count
+            list.itemPaths = unique(list.itemPaths + urls.map(\.standardizedFileURL.path))
+            return L10n.count("added_media_count", list.itemPaths.count - count)
+        }
     }
 
-    func appendMedia(to playlistID: UUID, urls: [URL]) {
-        addMedia(to: playlistID, urls: urls)
+    @discardableResult
+    func removeMedia(from id: UUID, paths: Set<String>) -> Bool {
+        edit(id) { list in
+            let count = list.itemPaths.count
+            list.itemPaths.removeAll { paths.contains($0) }
+            return L10n.count("removed_media_count", count - list.itemPaths.count)
+        }
     }
 
-    func removeMedia(from playlistID: UUID, at offsets: IndexSet) {
-        guard let index = playlists.firstIndex(where: { $0.id == playlistID }) else { return }
-        playlists[index].itemPaths.remove(atOffsets: offsets)
-        playlists[index].updatedAt = .now
-        save()
-    }
-
-    func removeMedia(from playlistID: UUID, paths: Set<String>) {
-        guard let index = playlists.firstIndex(where: { $0.id == playlistID }), !paths.isEmpty else { return }
-        playlists[index].itemPaths.removeAll { paths.contains($0) }
-        playlists[index].updatedAt = .now
-        save()
-        setStatusMessage(L10n.count("removed_media_count", paths.count))
-    }
-
-    func replaceMedia(in playlistID: UUID, with urls: [URL]) {
-        guard let index = playlists.firstIndex(where: { $0.id == playlistID }) else { return }
-        playlists[index].itemPaths = uniquePaths(from: urls)
-        playlists[index].updatedAt = .now
-        save()
-    }
-
-    func moveMedia(in playlistID: UUID, from source: IndexSet, to destination: Int) {
-        guard let index = playlists.firstIndex(where: { $0.id == playlistID }) else { return }
-        playlists[index].itemPaths.move(fromOffsets: source, toOffset: destination)
-        playlists[index].updatedAt = .now
-        save()
-    }
-
-    func selectAllItems(in playlistID: UUID) -> Set<String> {
-        guard let playlist = playlist(id: playlistID) else { return [] }
-        return Set(playlist.itemPaths)
+    @discardableResult
+    func replaceMedia(in id: UUID, with urls: [URL]) -> Bool {
+        edit(id) { list in
+            list.itemPaths = unique(urls.map(\.standardizedFileURL.path))
+            return nil
+        }
     }
 
     func playbackQueue(for playlistID: UUID, currentURL: URL? = nil) -> PlaybackQueue? {
         guard let playlist = playlist(id: playlistID) else { return nil }
-        let urls = playlist.itemPaths
-            .map(URL.init(fileURLWithPath:))
-            .filter { fileManager.fileExists(atPath: $0.path) }
-        guard !urls.isEmpty else { return nil }
-        let current = currentURL ?? urls.first
-        return PlaybackQueue(
-            source: .playlist(playlistID.uuidString),
-            mediaKind: current.map(PlaybackMediaKind.init(url:)),
-            items: urls,
-            currentURL: current
-        )
+        let urls = playlist.itemPaths.map(URL.init(fileURLWithPath:))
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard let first = urls.first else {
+            errorMessage = L10n.string("列表中没有可播放的文件。")
+            return nil
+        }
+        let current = currentURL ?? first
+        guard urls.contains(where: { $0.standardizedFileURL.path == current.standardizedFileURL.path }) else {
+            errorMessage = L10n.string("文件已失效，请重新选择。")
+            return nil
+        }
+        return PlaybackQueue(source: .playlist(playlistID.uuidString),
+                             items: urls, currentURL: current)
     }
 
-    func urls(for playlistID: UUID) -> [URL] {
-        guard let playlist = playlist(id: playlistID) else { return [] }
-        return playlist.itemPaths.map(URL.init(fileURLWithPath:))
+    func apply(_ change: LibraryChange) throws {
+        var next = playlists
+        for index in next.indices {
+            let old = next[index].itemPaths
+            let paths = unique(old.compactMap(change.mapped))
+            if paths != old {
+                next[index].itemPaths = paths
+                next[index].updatedAt = .now
+            }
+        }
+        guard commit(next, syncQueue: false) else { throw CocoaError(.fileWriteUnknown) }
     }
 
-    func contains(_ url: URL, in playlistID: UUID) -> Bool {
-        guard let playlist = playlist(id: playlistID) else { return false }
-        return playlist.itemPaths.contains(url.standardizedFileURL.path)
-    }
-
-    func indexOfPlaylistItem(url: URL, in playlistID: UUID) -> Int? {
-        guard let playlist = playlist(id: playlistID) else { return nil }
-        return playlist.itemPaths.firstIndex(of: url.standardizedFileURL.path)
-    }
-
-    func insertMedia(into playlistID: UUID, urls: [URL], at index: Int? = nil) {
-        guard let playlistIndex = playlists.firstIndex(where: { $0.id == playlistID }) else { return }
-        let additions = uniquePaths(from: urls)
-        guard !additions.isEmpty else { return }
-
-        var itemPaths = playlists[playlistIndex].itemPaths
-        let insertIndex = min(max(index ?? itemPaths.count, 0), itemPaths.count)
-        itemPaths.insert(contentsOf: additions, at: insertIndex)
-        playlists[playlistIndex].itemPaths = deduplicated(itemPaths)
-        playlists[playlistIndex].updatedAt = .now
-        save()
-        setStatusMessage(L10n.count("added_media_count", additions.count))
-    }
-
-    private func uniquePlaylistName(for name: String, excluding excludedID: UUID? = nil) -> String {
+    private func uniqueName(_ name: String, excluding id: UUID? = nil) -> String {
+        let existing = Set(playlists.filter { $0.id != id }.map(\.name))
         var candidate = name
         var suffix = 1
-        let existing = Set(playlists.filter { $0.id != excludedID }.map(\.name))
         while existing.contains(candidate) {
             candidate = "\(name)-\(suffix)"
             suffix += 1
@@ -173,41 +133,46 @@ final class PlaylistStore: ObservableObject {
         return candidate
     }
 
-    private func uniquePaths(from urls: [URL]) -> [String] {
-        deduplicated(urls.map { $0.standardizedFileURL.path })
-    }
-
-    private func deduplicated(_ paths: [String]) -> [String] {
+    private func unique(_ paths: [String]) -> [String] {
         var seen = Set<String>()
         return paths.filter { seen.insert($0).inserted }
     }
 
-    private func load() {
-        guard let data = try? Data(contentsOf: storageURL) else {
-            playlists = []
-            return
-        }
-
-        do {
-            playlists = try JSONDecoder().decode([Playlist].self, from: data)
-        } catch {
-            playlists = []
-            errorMessage = L10n.format("无法读取播放列表：%@", error.localizedDescription)
-        }
+    private func edit(_ id: UUID, mutate: (inout Playlist) -> String?) -> Bool {
+        guard let index = playlists.firstIndex(where: { $0.id == id }) else { return false }
+        var candidate = playlists
+        let message = mutate(&candidate[index])
+        if candidate[index] != playlists[index] { candidate[index].updatedAt = .now }
+        return commit(candidate, message: message)
     }
 
-    private func save() {
+    private func commit(_ candidate: [Playlist], message: String? = nil, syncQueue: Bool = true) -> Bool {
+        statusMessage = nil
+        if let readFailure {
+            errorMessage = readFailure
+            return false
+        }
         do {
-            let data = try JSONEncoder().encode(playlists)
-            try AppStorageLocation.ensureDirectory(for: storageURL)
-            try data.write(to: storageURL, options: [.atomic])
+            if playlists != candidate {
+                let data = try JSONEncoder().encode(candidate)
+                try AppStorageLocation.ensureDirectory(for: storageURL)
+                try write(data, storageURL)
+                let previous = playlists
+                playlists = candidate
+                if syncQueue, let player, case .playlist(let id) = player.state.playbackQueue.source,
+                   let old = previous.first(where: { $0.id.uuidString == id }) {
+                    let updated = candidate.first { $0.id == old.id }
+                    if old.itemPaths != updated?.itemPaths {
+                        player.synchronizePlaylist(updated?.itemPaths ?? [])
+                    }
+                }
+            }
+            errorMessage = nil
+            statusMessage = message
+            return true
         } catch {
             errorMessage = L10n.format("无法保存播放列表：%@", error.localizedDescription)
+            return false
         }
-    }
-
-    private func setStatusMessage(_ text: String) {
-        statusMessage = text
-        errorMessage = nil
     }
 }

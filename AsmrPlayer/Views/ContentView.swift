@@ -3,8 +3,9 @@ import SwiftUI
 struct ContentView: View {
     @EnvironmentObject private var player: PlayerViewModel
     @EnvironmentObject private var settings: AppSettings
-    @StateObject private var library = LibraryViewModel()
-    @StateObject private var playlistStore = PlaylistStore()
+    @EnvironmentObject private var library: LibraryViewModel
+    @EnvironmentObject private var playlistStore: PlaylistStore
+    @State private var bottomHeight = BottomChromeMetrics.tabsOnlyContentInset
     @State private var selectedTab: AppTab = .library
     @State private var showExpandedPlayer = false
     @State private var showSearch = false
@@ -14,7 +15,6 @@ struct ContentView: View {
     @State private var playerTransitionSourceFrame: CGRect = .zero
     @State private var playerTransitionMiniStyle: MiniPlayerView.Style = .wide
     @State private var playerTransitionToken = UUID()
-    @State private var autoExpandedMediaURL: URL?
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -35,7 +35,7 @@ struct ContentView: View {
                         .environmentObject(library)
                         .environmentObject(playlistStore)
                 case .settings:
-                    SettingsView()
+                    SettingsView(bottomInset: bottomHeight + 8)
                         .environmentObject(library)
                         .environmentObject(playlistStore)
                         .environmentObject(settings)
@@ -45,6 +45,7 @@ struct ContentView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityHidden(showExpandedPlayer)
 
             BottomChromeView(
                 selectedTab: $selectedTab,
@@ -67,6 +68,10 @@ struct ContentView: View {
             .padding(.horizontal, 12)
             .padding(.bottom, 0)
             .frame(maxWidth: BottomChromeMetrics.maximumChromeWidth)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                if selectedTab == .settings { bottomHeight = height }
+            }
+            .accessibilityHidden(showExpandedPlayer)
             .opacity(showExpandedPlayer ? 0 : 1)
             .allowsHitTesting(!showExpandedPlayer)
             .zIndex(1)
@@ -86,6 +91,21 @@ struct ContentView: View {
                     .zIndex(2)
             }
         }
+        .overlay(alignment: .top) {
+            if let message = library.statusMessage ?? playlistStore.statusMessage {
+                Text(message)
+                    .font(.callout)
+                    .padding(12)
+                    .background(.regularMaterial, in: Capsule())
+                    .allowsHitTesting(false)
+                    .task(id: message) {
+                        try? await Task.sleep(for: .seconds(2))
+                        guard !Task.isCancelled else { return }
+                        if library.statusMessage == message { library.statusMessage = nil }
+                        if playlistStore.statusMessage == message { playlistStore.statusMessage = nil }
+                    }
+            }
+        }
         .onPreferenceChange(MiniPlayerFramePreferenceKey.self) { frame in
             guard frame.width > 1, frame.height > 1 else { return }
             miniPlayerFrame = frame
@@ -101,16 +121,12 @@ struct ContentView: View {
                 .environmentObject(playlistStore)
                 .environmentObject(settings)
         }
-        .onChange(of: player.state.sourceURL) { _, _ in
-            autoExpandedMediaURL = nil
-            scheduleVideoPlayerAutoOpen()
+        .onChange(of: player.videoExpansionRequest) { _, token in
+            guard token == player.activeDurationToken, player.state.isVideo else { return }
+            openExpandedPlayer()
         }
-        .onChange(of: player.state.isPlaying) { _, isPlaying in
-            if isPlaying {
-                scheduleVideoPlayerAutoOpen()
-            } else {
-                autoExpandedMediaURL = nil
-            }
+        .onChange(of: player.state.sourceURL) { _, url in
+            if url == nil { closeExpandedPlayer() }
         }
         .onChange(of: player.pictureInPicture.isActive) { _, isActive in
             closeExpandedPlayerForPictureInPictureIfNeeded(isActive: isActive)
@@ -122,10 +138,22 @@ struct ContentView: View {
                 }
             }
         }
+        .confirmationDialog("记忆的字幕来自其他作品", isPresented: Binding(
+            get: { library.conflictingSubtitle != nil && player.state.sourceURL != nil },
+            set: { if !$0 { library.conflictingSubtitle = nil } }
+        ), titleVisibility: .visible, presenting: library.conflictingSubtitle) { file in
+            Button("仍然加载") { library.importSubtitle(from: file, player: player) }
+            Button("取消", role: .cancel) {}
+        } message: { Text($0.lastPathComponent) }
         .alert("提示", isPresented: Binding(
             get: { player.errorMessage != nil || library.errorMessage != nil || playlistStore.errorMessage != nil },
             set: { if !$0 { player.errorMessage = nil; library.errorMessage = nil; playlistStore.errorMessage = nil } }
         )) {
+            if library.hasPendingChange {
+                Button("重试") {
+                    Task { @MainActor in library.retryPendingChange() }
+                }
+            }
             Button("好", role: .cancel) {
                 player.errorMessage = nil
                 library.errorMessage = nil
@@ -145,7 +173,7 @@ struct ContentView: View {
     }
 
     private func openExpandedPlayer() {
-        guard !showExpandedPlayer else { return }
+        guard !showExpandedPlayer, player.state.sourceURL != nil else { return }
         playerTransitionToken = UUID()
         playerTransitionSourceFrame = miniPlayerFrame
         playerTransitionMiniStyle = compactChrome ? .compact : .wide
@@ -197,23 +225,6 @@ struct ContentView: View {
         }
     }
 
-    private func scheduleVideoPlayerAutoOpen() {
-        DispatchQueue.main.async {
-            openVideoPlayerIfNeeded()
-        }
-    }
-
-    private func openVideoPlayerIfNeeded() {
-        guard player.state.isPlaying,
-              player.state.isVideo,
-              let sourceURL = player.state.sourceURL,
-              autoExpandedMediaURL != sourceURL else {
-            return
-        }
-
-        autoExpandedMediaURL = sourceURL
-        openExpandedPlayer()
-    }
 }
 
 private struct PlayerExpansionOverlay: View {

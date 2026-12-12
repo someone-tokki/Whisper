@@ -87,7 +87,9 @@ enum PlaybackPhase: Equatable {
         switch timeControlStatus {
         case .playing:
             return .playing
-        case .waitingToPlayAtSpecifiedRate, .paused:
+        case .paused:
+            return .paused
+        case .waitingToPlayAtSpecifiedRate:
             return .buffering
         @unknown default:
             return .buffering
@@ -198,37 +200,35 @@ enum PlaybackQueueSource {
     case none
     case folder(URL)
     case playlist(String)
+    case work(String)
 }
 
 struct PlaybackQueue {
     var source: PlaybackQueueSource = .none
-    var mediaKind: PlaybackMediaKind?
     var items: [URL] = []
     var currentURL: URL?
+    var successorAfterRemoval: URL?
+
+    mutating func synchronize(with urls: [URL]) {
+        // Continue a removed track to its end, preserving its next surviving neighbour.
+        if let index = currentIndex, let currentURL, !urls.contains(currentURL) {
+            let available = Set(urls)
+            successorAfterRemoval = (items.dropFirst(index + 1) + items.prefix(index)).first { available.contains($0) }
+        }
+        items = urls
+        if let successorAfterRemoval, !urls.contains(successorAfterRemoval) {
+            self.successorAfterRemoval = nil
+        }
+    }
 
     var currentIndex: Int? {
         guard let currentURL else { return nil }
         return items.firstIndex { Self.matches($0, currentURL) }
     }
 
-    var canNavigate: Bool {
-        !items.isEmpty
-    }
-
-    static func single(_ url: URL) -> PlaybackQueue {
-        PlaybackQueue(
-            source: .none,
-            mediaKind: PlaybackMediaKind(url: url),
-            items: [url],
-            currentURL: url
-        )
-    }
-
     mutating func select(_ url: URL) {
+        successorAfterRemoval = nil
         currentURL = url
-        if mediaKind == nil {
-            mediaKind = PlaybackMediaKind(url: url)
-        }
         if items.isEmpty || !items.contains(where: { Self.matches($0, url) }) {
             items = [url]
             source = .none
@@ -236,17 +236,17 @@ struct PlaybackQueue {
     }
 
     func nextURL(mode: PlaybackMode) -> URL? {
-        guard !items.isEmpty else { return currentURL }
+        guard !items.isEmpty else { return nil }
         if mode == .shuffle {
             return randomURL()
         }
-        guard let currentIndex else { return items.first }
+        guard let currentIndex else { return successorAfterRemoval ?? items.first }
         let nextIndex = items.index(after: currentIndex)
         return nextIndex < items.endIndex ? items[nextIndex] : items.first
     }
 
     func previousURL(mode: PlaybackMode) -> URL? {
-        guard !items.isEmpty else { return currentURL }
+        guard !items.isEmpty else { return nil }
         if mode == .shuffle {
             return randomURL()
         }
@@ -291,6 +291,12 @@ struct PlayerState {
 
     var hasKnownDuration: Bool {
         duration.isFinite && duration > 0
+    }
+
+    var playPauseLabel: String {
+        if playbackPhase == .failed { return L10n.string("播放失败，点按重试") }
+        if playbackPhase == .buffering { return L10n.string("正在缓冲，点按暂停") }
+        return L10n.string(isPlaying ? "暂停" : "播放当前媒体")
     }
 
     var remainingPlaybackTime: TimeInterval? {
