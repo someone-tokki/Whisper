@@ -536,7 +536,6 @@ private final class PlaybackSliderFeedbackView: UIView {
 struct PlayerMoreControlsView: View {
     @EnvironmentObject private var player: PlayerViewModel
     @EnvironmentObject private var library: LibraryViewModel
-    @State private var timerMinutes: Double = 30
     @State private var showSubtitlePicker = false
     @State private var subtitlePickerStartDirectory: URL?
 
@@ -562,7 +561,6 @@ struct PlayerMoreControlsView: View {
                         }
                     }
                     subtitleOffsetCard
-                    sleepTimerCard
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 16)
@@ -573,7 +571,6 @@ struct PlayerMoreControlsView: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle("播放选项")
             .navigationBarTitleDisplayMode(.inline)
-            .onAppear(perform: syncTimerMinutes)
             .sheet(isPresented: $showSubtitlePicker) {
                 SubtitlePickerView(startDirectory: subtitlePickerStartDirectory) { item in
                     library.importSubtitle(from: item.url, player: player)
@@ -668,39 +665,6 @@ struct PlayerMoreControlsView: View {
         }
     }
 
-    private var sleepTimerCard: some View {
-        controlCard {
-            VStack(spacing: 18) {
-                ViewThatFits(in: .horizontal) {
-                    sleepTimerHeader(axis: .horizontal)
-                    sleepTimerHeader(axis: .vertical)
-                }
-
-                VStack(spacing: 8) {
-                    Slider(value: $timerMinutes, in: 5...180, step: 5)
-                    if let current = player.state.sleepTimerDuration, current != timerMinutes * 60 {
-                        Button("应用新时长") { player.setSleepTimer(duration: timerMinutes * 60) }
-                            .buttonStyle(.bordered)
-                    }
-
-                    HStack {
-                        Text(L10n.minuteCount(5))
-                        Spacer()
-                        Text(L10n.minuteCount(Int(timerMinutes)))
-                            .fontWeight(.semibold)
-                            .foregroundStyle(.primary)
-                        Spacer()
-                        Text(L10n.minuteCount(180))
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                }
-
-            }
-        }
-    }
-
     private func subtitleOffsetControls(axis: Axis) -> some View {
         Group {
             if axis == .horizontal {
@@ -720,79 +684,6 @@ struct PlayerMoreControlsView: View {
         offsetButton(systemName: "plus") { player.nudgeSubtitle(0.1) }
     }
 
-    private func sleepTimerHeader(axis: Axis) -> some View {
-        Group {
-            if axis == .horizontal {
-                HStack(spacing: 16) { sleepTimerHeaderContent }
-            } else {
-                VStack(spacing: 12) { sleepTimerHeaderContent }
-            }
-        }
-    }
-
-    @ViewBuilder private var sleepTimerHeaderContent: some View {
-        sleepTimerRing
-        VStack(alignment: .leading, spacing: 7) {
-            Text("睡眠定时").font(.headline)
-            Text(sleepTimerStatusText)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-                .contentTransition(.numericText())
-        }
-        Spacer(minLength: 0)
-        HStack(spacing: 10) {
-            if player.state.isSleepTimerRunning || player.state.isSleepTimerPaused {
-                Button { player.setSleepTimer(duration: nil) } label: {
-                    Image(systemName: "xmark")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 44, height: 44)
-                        .background(Color(.tertiarySystemFill), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("取消睡眠定时")
-            }
-            Button { player.toggleSleepTimer(duration: timerMinutes * 60) } label: {
-                Image(systemName: timerActionIcon)
-                    .font(.headline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 50, height: 50)
-                    .background(Color.blue, in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(timerActionLabel)
-        }
-    }
-
-    private var sleepTimerRing: some View {
-        ZStack {
-            Circle()
-                .stroke(Color(.tertiarySystemFill), lineWidth: 7)
-
-            Circle()
-                .trim(from: 0, to: player.state.sleepTimerProgress ?? 0)
-                .stroke(
-                    Color(red: 0.35, green: 0.68, blue: 1.0),
-                    style: StrokeStyle(lineWidth: 7, lineCap: .round)
-                )
-                .rotationEffect(.degrees(-90))
-
-            Image(systemName: player.state.remainingSleepTime == nil ? "moon" : "timer")
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(player.state.remainingSleepTime == nil ? Color.secondary : Color(red: 0.35, green: 0.68, blue: 1.0))
-        }
-        .frame(width: 64, height: 64)
-        .animation(.smooth(duration: 0.28), value: player.state.sleepTimerProgress)
-    }
-
-    private var sleepTimerStatusText: String {
-        guard let remaining = player.state.remainingSleepTime else {
-            return L10n.string("未开启")
-        }
-        return L10n.format("剩余 %@", MediaMetadataFormatter.time(remaining))
-    }
-
     private func controlCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             content()
@@ -809,26 +700,6 @@ struct PlayerMoreControlsView: View {
                 .frame(width: 54, height: 42)
         }
         .buttonStyle(.bordered)
-    }
-
-    private func syncTimerMinutes() {
-        if let duration = player.state.sleepTimerDuration {
-            timerMinutes = min(max((duration / 60).rounded(), 5), 180)
-        } else if let remaining = player.state.remainingSleepTime {
-            timerMinutes = min(max((remaining / 60).rounded(), 5), 180)
-        }
-    }
-
-    private var timerActionIcon: String {
-        if player.state.isSleepTimerRunning { return "pause.fill" }
-        if player.state.isSleepTimerPaused { return "play.fill" }
-        return "play.fill"
-    }
-
-    private var timerActionLabel: String {
-        if player.state.isSleepTimerRunning { return L10n.string("暂停睡眠定时") }
-        if player.state.isSleepTimerPaused { return L10n.string("继续睡眠定时") }
-        return L10n.string("开始睡眠定时")
     }
 
     private func rateLabel(_ rate: Float) -> String {

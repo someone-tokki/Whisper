@@ -33,7 +33,12 @@ struct VoiceWork: Identifiable, Sendable {
     let extra: [URL]
     let images: [URL]
 
-    var cover: URL? { images.first(where: { $0.path == info.cover }) ?? images.first }
+    var cover: URL? {
+        images.first(where: { $0.path == info.cover }) ?? images.first { file in
+            let name = MediaLibrary.displayName(for: file).lowercased()
+            return ["cover", "folder", "封面", "ジャケット"].contains(name) || name == code?.lowercased()
+        }
+    }
     var primary: VoiceEdition? { editions.first(where: { $0.id == info.edition }) ?? editions.first }
     var allAudio: [URL] { editions.flatMap(\.tracks) + extra }
     var fields: [String] {
@@ -64,7 +69,9 @@ struct VoiceWork: Identifiable, Sendable {
         a.path.localizedStandardCompare(b.path) == .orderedAscending
     }
 
-    static func build(index: LibrarySnapshot, notes: ListeningNotes) -> [VoiceWork] {
+    static func build(index: LibrarySnapshot, notes: ListeningNotes, attribution: WorkAttribution? = nil) -> [VoiceWork] {
+        let attribution = attribution ?? WorkAttribution(index: index, notes: notes)
+        let saved = WorkAttribution.migrating(notes.metadata, aliases: attribution.legacyAliases)
         var groups = [String: [URL]]()
         var assets = [String: [URL]]()
         var metadata = [String: WorkInfo]()
@@ -75,45 +82,27 @@ struct VoiceWork: Identifiable, Sendable {
             let url = item.url
             let audio = item.kind == .media && !MediaLibrary.isVideo(url)
             let info = ["work.json","metadata.json"].contains(url.lastPathComponent.lowercased())
-            guard audio || info || item.kind == .image else { continue }
-            let relative = String(url.path.dropFirst(index.root.path.count + 1))
-            let code = WorkIdentity.code(relative)
-            let base = WorkIdentity.base(url)
-            let basePath = base.path.hasPrefix(index.root.path + "/") ? base.path : index.root.path
-            let id = notes.members[url.path] ?? code ?? basePath
-            if let code { codes[id] = code }
+            guard audio || info || item.kind == .image, let id = attribution.workIDs[url],
+                  let location = attribution.locations[url] else { continue }
             if info && item.fileSize < 1_000_000 {
                 metadata[id] = WorkInfo.read(url)
             } else if audio {
-                if titles[id] == nil {
-                    let directory = relative.split(separator: "/").first { part in
-                        guard let code else { return false }
-                        return part.uppercased().contains(code)
-                    }
-                    titles[id] = directory.map(String.init) ?? URL(fileURLWithPath: basePath).lastPathComponent
-                }
+                if codes[id] == nil { codes[id] = location.code }
+                if titles[id] == nil { titles[id] = location.directory.lastPathComponent }
                 groups[id, default: []].append(url)
             } else if item.kind == .image { assets[id, default: []].append(url) }
         }
         return groups.compactMap { id, files -> VoiceWork? in
             if Task.isCancelled { return nil }
-            var info = notes.metadata[id] ?? metadata[id] ?? WorkInfo()
+            var info = saved[id] ?? metadata[id] ?? WorkInfo()
             if info.title.isEmpty { info.title = titles[id] ?? id }
             var tracks = [String: [URL]]()
             var extra = [URL]()
             for url in files {
                 // A title such as "RJ...【特典付き】" describes the whole release.
                 // Classify bonus tracks from the path *inside* that release.
-                let relative = String(url.path.dropFirst(index.root.path.count + 1))
-                let parts = relative.split(separator: "/")
-                let core: String
-                if let i = parts.dropLast().firstIndex(where: { WorkIdentity.code(String($0)) != nil }) {
-                    core = parts.dropFirst(i + 1).joined(separator: "/")
-                } else {
-                    let base = WorkIdentity.base(url)
-                    core = base.path.hasPrefix(index.root.path + "/")
-                        ? String(url.path.dropFirst(base.path.count + 1)) : relative
-                }
+                guard let location = attribution.locations[url] else { continue }
+                let core = location.pathInsideWork(url)
                 let lower = core.lowercased()
                 if ["特典","おまけ","フリートーク","free talk","freetalk","bonus","试听","試聴","体験版"].contains(where: lower.contains) {
                     extra.append(url)
@@ -136,10 +125,7 @@ struct VoiceWork: Identifiable, Sendable {
                 if lhs.hasSuffix("WAV") != rhs.hasSuffix("WAV") { return lhs.hasSuffix("WAV") }
                 return lhs.localizedStandardCompare(rhs) == .orderedAscending
             }.map { VoiceEdition(id: $0, tracks: (tracks[$0] ?? []).sorted(by: ordered)) }
-            var images = (assets[id] ?? []).sorted(by: ordered)
-            if let i = images.firstIndex(where: { ["cover","folder","封面","ジャケット"].contains(MediaLibrary.displayName(for: $0).lowercased()) }) {
-                images.insert(images.remove(at: i), at: 0)
-            }
+            let images = (assets[id] ?? []).sorted(by: ordered)
             return VoiceWork(id: id, info: info, code: codes[id], editions: editions, extra: extra.sorted(by: ordered), images: images)
         }.sorted { $0.info.title.localizedStandardCompare($1.info.title) == .orderedAscending }
     }

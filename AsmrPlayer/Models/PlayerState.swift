@@ -266,6 +266,60 @@ struct PlaybackQueue {
     }
 }
 
+enum SleepTimer {
+    case off
+    case countdown(until: Date)
+    case paused(TimeInterval)
+    case trackEnd
+    case workEnd([URL])
+
+    var isActive: Bool {
+        if case .off = self { return false }
+        return true
+    }
+
+    var boundary: SleepBoundary? {
+        switch self {
+        case .trackEnd: .track
+        case .workEnd: .work
+        default: nil
+        }
+    }
+
+    func remaining(at now: Date = Date()) -> TimeInterval? {
+        switch self {
+        case .countdown(let end): max(0, end.timeIntervalSince(now))
+        case .paused(let remaining): remaining
+        default: nil
+        }
+    }
+
+    func extended(by seconds: TimeInterval) -> Self {
+        switch self {
+        case .countdown(let end): .countdown(until: end.addingTimeInterval(seconds))
+        case .paused(let remaining): .paused(remaining + seconds)
+        default: self
+        }
+    }
+
+    func followingTracks(after file: URL) -> ArraySlice<URL> {
+        guard case .workEnd(let tracks) = self,
+              let index = tracks.firstIndex(where: { $0.standardizedFileURL.path == file.standardizedFileURL.path })
+        else { return [] }
+        return tracks.dropFirst(index + 1)
+    }
+
+    @MainActor var status: String {
+        switch self {
+        case .off: L10n.string("未开启")
+        case .countdown: L10n.format("剩余 %@", MediaMetadataFormatter.time(remaining() ?? 0))
+        case .paused(let seconds): L10n.format("已暂停 · %@", MediaMetadataFormatter.time(seconds))
+        case .trackEnd: L10n.string("本轨结束暂停")
+        case .workEnd: L10n.string("正篇结束暂停")
+        }
+    }
+}
+
 struct PlayerState {
     var title = L10n.string("未选择音频")
     var sourceURL: URL?
@@ -284,9 +338,7 @@ struct PlayerState {
     var subtitlesEnabled = true
     var subtitleFontScale: Double = 1.0
     var subtitleVerticalOffset: Double = 0
-    var sleepTimerDuration: TimeInterval?
-    var sleepTimerPausedRemaining: TimeInterval?
-    var sleepTimerEnd: Date?
+    var sleepTimer: SleepTimer = .off
     var activeSubtitle: SubtitleCue?
 
     var hasKnownDuration: Bool {
@@ -304,22 +356,15 @@ struct PlayerState {
         return max(duration - currentTime, 0)
     }
 
-    var remainingSleepTime: TimeInterval? {
-        guard let sleepTimerEnd else { return sleepTimerPausedRemaining }
-        return max(0, sleepTimerEnd.timeIntervalSinceNow)
-    }
+    var remainingSleepTime: TimeInterval? { sleepTimer.remaining() }
 
     var isSleepTimerRunning: Bool {
-        sleepTimerEnd != nil
+        if case .countdown = sleepTimer { return true }
+        return false
     }
 
     var isSleepTimerPaused: Bool {
-        sleepTimerEnd == nil && sleepTimerPausedRemaining != nil
-    }
-
-    var sleepTimerProgress: Double? {
-        guard let sleepTimerDuration, sleepTimerDuration > 0 else { return nil }
-        guard let remainingSleepTime else { return nil }
-        return min(max((sleepTimerDuration - remainingSleepTime) / sleepTimerDuration, 0), 1)
+        if case .paused = sleepTimer { return true }
+        return false
     }
 }

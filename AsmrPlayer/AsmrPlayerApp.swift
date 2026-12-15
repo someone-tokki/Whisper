@@ -29,7 +29,10 @@ struct WhisperApp: App {
                 .environmentObject(playlists)
                 .environmentObject(player)
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { library.refresh() }
+                    if phase == .active {
+                        player.syncCaptionsOnResume()
+                        library.refresh()
+                    }
                     if phase == .background {
                         player.stopPreview(resume: true)
                         player.savePlaybackProgress(force: true)

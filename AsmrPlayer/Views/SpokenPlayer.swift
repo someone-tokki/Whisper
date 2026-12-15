@@ -2,16 +2,16 @@ import SwiftUI
 
 struct SpokenPlayer: View {
     @EnvironmentObject private var player: PlayerViewModel
-    @EnvironmentObject private var library: LibraryViewModel
     @AppStorage("audio.reading") private var reading = false
-    @State private var bedtime = false
     @State private var more = false
     @State private var save = false
     @State private var collection = false
     @State private var transcriptSearch = false
-    @State private var secondary = false
+    @State private var captions = false
+    @State private var options = false
     let close: () -> Void
     let progress: CGFloat
+    let openSleepTimer: () -> Void
 
     var body: some View {
         NavigationStack {
@@ -19,14 +19,14 @@ struct SpokenPlayer: View {
                 Group {
                     if proxy.size.height < 450 && proxy.size.width > 630 {
                         HStack(spacing: 24) {
-                            content(height: min(300, proxy.size.height - 10))
+                            content
                                 .frame(maxWidth: .infinity)
                             transport(compact: true)
                                 .frame(width: min(438, max(388, proxy.size.width * 0.55)))
                         }
                     } else {
                         VStack(spacing: 8) {
-                            content(height: proxy.size.height * 0.48)
+                            content
                             transport(compact: proxy.size.height < 490)
                         }
                     }
@@ -42,58 +42,72 @@ struct SpokenPlayer: View {
                     Button(action: close) { Image(systemName: "chevron.down") }.accessibilityLabel("收起播放器")
                 }
                 ToolbarItem(placement: .principal) {
-                    Picker("播放界面", selection: $reading) {
-                        Text("封面").tag(false)
-                        Text("听读").tag(true)
-                    }.pickerStyle(.segmented).frame(maxWidth: 174)
+                    HStack(spacing: 0) {
+                        pageButton("封面", page: false)
+                        pageButton("听读", page: true)
+                    }
+                    .background(.quaternary, in: Capsule())
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("播放界面")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { bedtime = true } label: {
-                        Image(systemName: player.state.remainingSleepTime != nil || player.sleepBoundary != nil ? "moon.fill" : "moon")
-                    }.accessibilityLabel("睡前").accessibilityIdentifier("read.sleep")
+                    Button(action: openSleepTimer) {
+                        Image(systemName: player.state.sleepTimer.isActive ? "moon.fill" : "moon")
+                    }.accessibilityLabel("睡眠定时").accessibilityIdentifier("read.sleep")
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        Button("搜索台词") { transcriptSearch = true }
-                        Button("第二字幕") { secondary = true }.disabled(player.state.subtitleURL == nil)
-                        if player.captionOptions.second != nil {
-                            Button("关闭第二字幕") { player.setSecondary(nil) }
-                            Button("第二字幕 +0.1s") { player.adjustSecondary(0.1) }
-                            Button("第二字幕 −0.1s") { player.adjustSecondary(-0.1) }
-                            Text(String(format: "%+.1f s", player.captionOptions.secondOffset))
+                    Button { options = true } label: { Image(systemName: "captions.bubble") }
+                        .accessibilityLabel("听读选项").accessibilityIdentifier("read.options")
+                        .confirmationDialog("听读选项", isPresented: $options) {
+                            Button("搜索台词") { transcriptSearch = true }
+                            Button("字幕与语言") { captions = true }
+                            if player.secondaryURL != nil {
+                                Button("交换主副字幕") { player.swapCaptions() }
+                                Button(player.hiddenCaption == nil ? "暂时隐藏副字幕" : "恢复隐藏的字幕") {
+                                    if let url = player.hiddenCaption ?? player.secondaryURL { player.toggleCaptionVisibility(url) }
+                                }
+                            }
+                            if player.listenBack != nil { Button("从这里继续") { player.continueListeningHere() } }
+                            Button("播放选项") { more = true }
+                            Button("取消", role: .cancel) {}
                         }
-                        if player.listenBack != nil {
-                            Button("从这里继续") { player.continueListeningHere() }
-                        }
-                        Button("播放选项") { more = true }
-                    } label: { Image(systemName: "captions.bubble") }
-                    .accessibilityLabel("听读选项")
                 }
             }
         }
-        .fullScreenCover(isPresented: $bedtime) { BedtimeView() }
         .sheet(isPresented: $collection) { ClipCollection() }
         .sheet(isPresented: $save) { ClipEditor(file: player.state.sourceURL, clip: nil) }
         .sheet(isPresented: $more) { PlayerMoreControlsView() }
         .sheet(isPresented: $transcriptSearch) { TranscriptSearch() }
-        .sheet(isPresented: $secondary) {
-            SubtitlePickerView(startDirectory: library.defaultSubtitleDirectory(for: player.state.sourceURL)) {
-                player.setSecondary($0.url)
-                secondary = false
-            }
+        .sheet(isPresented: $captions) { CaptionPanel() }
+    }
+
+    private func pageButton(_ title: LocalizedStringKey, page: Bool) -> some View {
+        Button { reading = page } label: {
+            Text(title).font(.subheadline.weight(reading == page ? .semibold : .regular))
+                .lineLimit(1).minimumScaleFactor(0.72)
+                .padding(.horizontal, 9).frame(minWidth: 54, minHeight: 36)
+                .background(reading == page ? Color(uiColor: .systemBackground) : .clear, in: Capsule())
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(reading == page ? .isSelected : [])
     }
 
     @ViewBuilder
-    private func content(height: CGFloat) -> some View {
+    private var content: some View {
         if reading {
             ReadingRows()
         } else {
-            ScrollView {
-                NowPlayingView(contentProgress: progress, height: max(200, min(height, 370)))
-                    .clipShape(.rect(cornerRadius: 20))
-                SubtitleOverlayView(cue: player.state.activeSubtitle)
-                    .padding(.vertical, 10)
+            GeometryReader { area in
+                let captions = player.state.subtitlesEnabled && player.state.subtitleURL != nil
+                let reserve: CGFloat = captions ? (player.secondaryURL == nil ? 82 : 110) : 0
+                ScrollView {
+                    VStack(spacing: 8) {
+                        NowPlayingView(contentProgress: progress, height: max(130, min(area.size.height - reserve, 370)))
+                            .clipShape(.rect(cornerRadius: 20))
+                        if captions { BilingualOverlay() }
+                    }
+                }
             }
         }
     }
@@ -116,7 +130,7 @@ struct SpokenPlayer: View {
                 }
                 if player.clipRange != nil {
                     Button { player.clearClip() } label: { Label("退出片段", systemImage: "repeat.1.circle.fill") }
-                } else if let cue = player.state.activeSubtitle {
+                } else if let cue = player.currentLine {
                     Button { player.listen(cue, repeating: true) } label: {
                         Label("单句循环", systemImage: "repeat.1")
                     }
@@ -150,7 +164,13 @@ private struct ReadingRows: View {
     @EnvironmentObject private var player: PlayerViewModel
     @State private var following = true
     @State private var start: SubtitleCue?
+    @State private var bookmark: SubtitleCue?
     @State private var picker = false
+    @EnvironmentObject private var settings: AppSettings
+    @ScaledMetric private var size: CGFloat = 17
+    private var focus: UUID? {
+        (player.activePrimary + player.activeSecondary).max { $0.start < $1.start }?.id
+    }
     var body: some View {
         VStack(spacing: 4) {
             Text(player.state.title).font(.subheadline.weight(.medium)).lineLimit(1).foregroundStyle(.secondary)
@@ -166,7 +186,7 @@ private struct ReadingRows: View {
                     ScrollView {
                         LazyVStack(spacing: 2) {
                             ForEach(player.subtitles) { row in
-                                let active = player.state.activeSubtitle?.id == row.id
+                                let active = (row.secondary ? player.activeSecondary : player.activePrimary).contains { $0.id == row.id }
                                 Button {
                                     if let from = start {
                                         player.listen(from.start < row.start ? from : row,
@@ -176,9 +196,15 @@ private struct ReadingRows: View {
                                     following = true
                                 } label: {
                                     VStack(spacing: 5) {
-                                        Text(MediaMetadataFormatter.time(max(0, row.start - player.state.subtitleOffset)))
-                                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                        Text(row.text).font(.body.weight(active ? .semibold : .regular))
+                                        HStack(spacing: 6) {
+                                            Text(MediaMetadataFormatter.time(row.start))
+                                            if player.secondaryURL != nil {
+                                                Text(row.secondary ? "副字幕" : "主字幕")
+                                            }
+                                        }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                        Text(row.text)
+                                            .font(settings.readingFont(size: size, secondary: row.secondary, active: active))
+                                            .fixedSize(horizontal: false, vertical: true)
                                             .multilineTextAlignment(.center)
                                             .foregroundStyle(active ? Color.primary : .secondary)
                                     }.padding(.vertical, 10).frame(maxWidth: .infinity)
@@ -186,6 +212,7 @@ private struct ReadingRows: View {
                                         .contentShape(Rectangle())
                                 }.buttonStyle(.plain).id(row.id)
                                     .contextMenu {
+                                        Button("收藏片段") { bookmark = row }
                                         Button("单句循环") { player.listen(row, repeating: true) }
                                         Button("从这句开始循环") { start = row; following = false }
                                     }
@@ -193,7 +220,7 @@ private struct ReadingRows: View {
                         }
                     }
                     .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { _ in following = false })
-                    .onChange(of: player.state.activeSubtitle?.id, initial: true) { _, id in
+                    .onChange(of: focus, initial: true) { _, id in
                         guard following, let id else { return }
                         withAnimation(.easeInOut(duration: 0.22)) { proxy.scrollTo(id, anchor: .center) }
                     }
@@ -201,8 +228,8 @@ private struct ReadingRows: View {
                         if !following && start == nil {
                             Button("回到当前句") {
                                 following = true
-                                let id = player.state.activeSubtitle?.id ?? SpokenTimeline.destination(
-                                    player.subtitles, now: player.state.currentTime + player.state.subtitleOffset, forward: false)?.id
+                                let id = focus ?? SpokenTimeline.destination(
+                                    player.subtitles, now: player.state.currentTime, forward: false)?.id
                                 if let id { proxy.scrollTo(id, anchor: .center) }
                             }.buttonStyle(.borderedProminent)
                         }
@@ -211,19 +238,35 @@ private struct ReadingRows: View {
             }
         }
         .onChange(of: player.state.sourceURL) { _, _ in following = true; start = nil }
-        .sheet(isPresented: $picker) { PrimaryCaptionPicker() }
+        .onChange(of: player.state.subtitleURL) { _, _ in start = nil; following = true }
+        .onChange(of: player.secondaryURL) { _, _ in start = nil; following = true }
+        .onChange(of: player.hiddenCaption) { _, _ in start = nil }
+        .onChange(of: player.captionOptions.secondOffset) { _, _ in start = nil }
+        .onChange(of: player.state.subtitleOffset) { _, _ in start = nil }
+        .sheet(item: $bookmark) { cue in ClipEditor(file: player.state.sourceURL, clip: nil, seed: cue) }
+        .sheet(isPresented: $picker) { CaptionChoices(secondary: false) }
     }
 }
 
-private struct PrimaryCaptionPicker: View {
+private struct BilingualOverlay: View {
     @EnvironmentObject var player: PlayerViewModel
-    @EnvironmentObject var library: LibraryViewModel
-    @Environment(\.dismiss) var dismiss
+    @EnvironmentObject private var settings: AppSettings
+    @ScaledMetric private var size: CGFloat = 17
     var body: some View {
-        SubtitlePickerView(startDirectory: library.defaultSubtitleDirectory(for: player.state.sourceURL)) {
-            library.importSubtitle(from: $0.url, player: player)
-            player.setSubtitlesEnabled(true)
-            dismiss()
+        VStack(spacing: 5) {
+            ForEach(player.activePrimary) { cue in
+                Text(cue.text).font(settings.readingFont(size: size, secondary: false, active: true))
+            }
+            ForEach(player.activeSecondary) { cue in
+                Text(cue.text).font(settings.readingFont(size: size, secondary: true, active: true)).foregroundStyle(.secondary)
+            }
         }
+        .foregroundStyle(.primary)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity, minHeight: 40)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(10)
+        .background(.thinMaterial, in: .rect(cornerRadius: 14))
+        .opacity(player.currentLine == nil ? 0 : 1)
     }
 }

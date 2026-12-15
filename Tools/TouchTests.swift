@@ -2,7 +2,7 @@ import XCTest
 
 @MainActor
 final class TouchTests: XCTestCase {
-    private func launch(large: Bool = false, autoHide: Bool = false, works: Bool = false, language: String = "en") -> XCUIApplication {
+    private func launch(large: Bool = false, autoHide: Bool = false, works: Bool = false, language: String = "en", bilingual: Bool = false, legacyChinese: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
@@ -10,6 +10,8 @@ final class TouchTests: XCTestCase {
         if language == "zh-Hans" { app.launchArguments.append("--zh") }
         if language == "ja" { app.launchArguments.append("--ja") }
         if works { app.launchArguments.append("--works") }
+        if bilingual { app.launchArguments.append("--bilingual") }
+        if legacyChinese { app.launchArguments.append("--legacy-chinese") }
         if autoHide { app.launchArguments.append("--autoHide") }
         if large {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
@@ -270,6 +272,9 @@ extension TouchTests {
         XCTAssertTrue(sleep.waitForExistence(timeout: 4))
         sleep.tap()
         app.buttons["sleep.start"].tap()
+        let dark = app.buttons["sleep.dark"].firstMatch
+        if !dark.isHittable { app.swipeUp() }
+        dark.tap()
         let extend = app.buttons["sleep.extend"].firstMatch
         XCTAssertTrue(extend.waitForExistence(timeout: 4))
         extend.tap()
@@ -369,5 +374,137 @@ extension TouchTests {
         XCTAssertTrue(app.sliders["timeline.slider"].isHittable)
         XCTAssertTrue(app.buttons["read.bookmark"].isHittable)
         capture("JapaneseAudio")
+    }
+}
+
+extension TouchTests {
+    func testLegacySubtitleFilePreview() {
+        let app = launch(language: "zh-Hans", legacyChinese: true)
+        let file = app.buttons["Silence.zh"].firstMatch
+        XCTAssertTrue(file.waitForExistence(timeout: 6))
+        file.tap()
+        XCTAssertTrue(app.buttons["加载字幕"].firstMatch.waitForExistence(timeout: 5))
+        let text = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '久等了'")).firstMatch
+        let readable = text.waitForExistence(timeout: 4)
+        capture("LegacyChinesePreview")
+        XCTAssertTrue(readable)
+    }
+
+    func testLegacySubtitleEncodingPicker() {
+        let app = launch(language: "zh-Hans", legacyChinese: true)
+        let track = app.buttons["Silence"].firstMatch
+        XCTAssertTrue(track.waitForExistence(timeout: 6))
+        track.tap()
+        let mini = app.buttons["mini.expand"]
+        XCTAssertTrue(mini.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        app.buttons["mini.playPause"].tap()
+        mini.tap()
+        XCTAssertTrue(app.staticTexts["久等了"].firstMatch.waitForExistence(timeout: 5))
+        app.buttons["听读"].firstMatch.tap()
+        let line = app.buttons.matching(NSPredicate(format: "label CONTAINS '久等了'")).firstMatch
+        XCTAssertTrue(line.waitForExistence(timeout: 4))
+        capture("LegacyChineseReader")
+        app.buttons["read.options"].tap()
+        app.buttons["字幕与语言"].firstMatch.tap()
+        app.buttons["语言与校正"].firstMatch.tap()
+        let picker = app.buttons["captions.encoding.first"].firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 4))
+        picker.tap()
+        app.buttons["Windows-1252"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["¾ÃµÈÁË"].firstMatch.waitForExistence(timeout: 4))
+        picker.tap()
+        app.buttons["GBK / GB18030"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["久等了"].firstMatch.waitForExistence(timeout: 4))
+        capture("SubtitleEncoding")
+        app.buttons["完成"].firstMatch.tap()
+        XCTAssertTrue(line.waitForExistence(timeout: 4))
+    }
+
+    func testDualSubtitlesAndSearch() {
+        let app = launch(works: true, bilingual: true)
+        let works = app.buttons["library.works"]
+        XCTAssertTrue(works.waitForExistence(timeout: 6))
+        works.tap()
+        let work = app.buttons.matching(NSPredicate(format: "label CONTAINS 'RJ990001 Night'")).firstMatch
+        XCTAssertTrue(work.waitForExistence(timeout: 5))
+        work.tap()
+        let song = app.buttons["03 Night"].firstMatch
+        XCTAssertTrue(song.waitForExistence(timeout: 4))
+        song.tap()
+        let mini = app.buttons["mini.expand"]
+        XCTAssertTrue(mini.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        // Hold the same sentence while opening multiple sheets on slower simulators.
+        app.buttons["mini.playPause"].tap()
+        mini.tap()
+        let read = app.buttons["Script"].firstMatch
+        XCTAssertTrue(read.waitForExistence(timeout: 5))
+        read.tap()
+        let english = app.buttons.matching(NSPredicate(format:"label CONTAINS 'Quiet night'")).firstMatch
+        XCTAssertTrue(english.waitForExistence(timeout: 4))
+        app.buttons["read.options"].tap()
+        app.buttons["Subtitle languages"].firstMatch.tap()
+        let dual = app.buttons["Dual"].firstMatch
+        XCTAssertTrue(dual.waitForExistence(timeout: 4))
+        dual.tap()
+        let japanese = app.buttons.matching(NSPredicate(format:"label CONTAINS '03 Night.ja.srt'")).firstMatch
+        XCTAssertTrue(japanese.waitForExistence(timeout: 5))
+        japanese.tap()
+        let swap = app.buttons["captions.swap"]
+        XCTAssertTrue(swap.waitForExistence(timeout: 5))
+        swap.tap()
+        let first = app.buttons["captions.first"]
+        XCTAssertTrue(first.label.contains("Japanese"))
+        capture("SubtitlePanel")
+        app.buttons["Done"].firstMatch.tap()
+        let original = app.buttons.matching(NSPredicate(format:"label CONTAINS '静かな夜'")).firstMatch
+        XCTAssertTrue(original.waitForExistence(timeout: 4))
+        XCTAssertTrue(english.exists)
+        capture("BilingualReader")
+        app.buttons["read.options"].tap()
+        app.buttons["Find dialogue"].firstMatch.tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("Quiet")
+        let peer = app.buttons.matching(NSPredicate(format:"label CONTAINS 'Quiet night' AND label CONTAINS '静かな夜'")).firstMatch
+        XCTAssertTrue(peer.waitForExistence(timeout: 6))
+        XCTAssertTrue(peer.label.contains("RJ990001 Night"))
+        XCTAssertFalse(peer.label.contains("RJ990002 Rain"))
+        capture("BilingualSearch")
+        peer.tap()
+        XCTAssertTrue(app.buttons["read.return"].waitForExistence(timeout: 5))
+        app.buttons["read.return"].tap()
+        XCTAssertTrue(original.waitForExistence(timeout: 4))
+    }
+}
+
+extension TouchTests {
+    func testCaptionMenuDuringPlayback() {
+        let app = launch(works: true)
+        let library = app.buttons["library.works"]
+        XCTAssertTrue(library.waitForExistence(timeout: 6))
+        library.tap()
+        let work = app.buttons.matching(NSPredicate(format: "label CONTAINS 'RJ990001 Night'")).firstMatch
+        XCTAssertTrue(work.waitForExistence(timeout: 5))
+        work.tap()
+        let song = app.buttons["03 Night"].firstMatch
+        XCTAssertTrue(song.waitForExistence(timeout: 4))
+        song.tap()
+        let mini = app.buttons["mini.expand"]
+        XCTAssertTrue(mini.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        mini.tap()
+        let menu = app.buttons["read.options"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 4))
+        let text = app.staticTexts["Quiet night"].firstMatch
+        XCTAssertTrue(text.waitForExistence(timeout: 4))
+        capture("AudioCoverCaption")
+        menu.tap()
+        let languages = app.buttons["Subtitle languages"].firstMatch
+        XCTAssertTrue(languages.waitForExistence(timeout: 4))
+        languages.tap()
+        XCTAssertTrue(app.buttons["captions.first"].waitForExistence(timeout: 5))
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(menu.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["pause.fill"].firstMatch.exists)
     }
 }

@@ -511,8 +511,11 @@ final class RegressionTests: XCTestCase {
         let p = makePlayer()
         p.setSleepTimer(duration: 1800)
         p.pauseSleepTimer()
+        p.extendSleep()
+        XCTAssertTrue(p.state.isSleepTimerPaused)
+        XCTAssertEqual(p.state.remainingSleepTime ?? 0, 2100, accuracy: 1)
         p.toggleSleepTimer(duration: 300)
-        XCTAssertEqual(p.state.remainingSleepTime ?? 0, 1800, accuracy: 1)
+        XCTAssertEqual(p.state.remainingSleepTime ?? 0, 2100, accuracy: 1)
         p.setSleepTimer(duration: 300)
         XCTAssertEqual(p.state.remainingSleepTime ?? 0, 300, accuracy: 1)
         p.setSleepTimer(duration: nil)
@@ -773,9 +776,9 @@ extension RegressionTests {
     func testSpokenTimelineAndTwoVersions() {
         let original = [SubtitleCue(index: 1, start: 4, end: 6, text: "A"), SubtitleCue(index: 2, start: 40, end: 43, text: "B")]
         let translation = [SubtitleCue(index: 1, start: 4.7, end: 6, text: "甲"), SubtitleCue(index: 2, start: 28, end: 30, text: "乙")]
-        let result = SpokenTimeline.combine(original, translation, offset: 0.5)
-        XCTAssertEqual(result.map(\.text), ["A\n甲", "乙", "B"])
-        XCTAssertEqual(result[1].start, 27.5, accuracy: 0.01)
+        let result = SpokenTimeline.together(original, SpokenTimeline.aligned(translation, lead: 0.5, secondary: true))
+        XCTAssertEqual(result.map(\.text), ["A", "甲", "乙", "B"])
+        XCTAssertEqual(result[2].start, 27.5, accuracy: 0.01)
         XCTAssertEqual(SpokenTimeline.destination(result, now: 31, forward: false)?.text, "乙")
         XCTAssertEqual(SpokenTimeline.destination(result, now: 31, forward: true)?.text, "B")
     }
@@ -1001,16 +1004,29 @@ extension RegressionTests {
         p.adjustSecondary(0.1)
         p.seek(to: 8)
         try await waitUntil { p.player.currentTime().seconds > 7.9 }
+        let item = p.player.currentItem
         p.listenToHit(hit, media: file, queue: queue)
-        try await waitUntil { p.player.currentTime().seconds >= 4.68 }
-        XCTAssertEqual(p.state.subtitleURL, second)
+        XCTAssertEqual(p.state.currentTime, 4.6, accuracy: 0.01)
+        try await waitUntil { p.player.currentTime().seconds >= 4.59 && p.player.currentTime().seconds < 5.2 }
+        XCTAssertTrue(p.player.currentItem === item)
+        XCTAssertEqual(p.state.subtitleURL, first)
+        XCTAssertEqual(p.secondaryURL, second)
         p.goBackToListening()
         try await waitUntil { p.player.currentTime().seconds >= 7.98 }
         XCTAssertFalse(p.state.isPlaying)
         XCTAssertEqual(p.state.subtitleURL, first)
         XCTAssertEqual(p.state.subtitleOffset, 0.5)
         XCTAssertEqual(p.captionOptions.secondOffset, 0.1)
-        XCTAssertEqual(p.subtitles.first?.text, "おやすみ\n晚安")
+        XCTAssertEqual(p.primaryRows.first?.text, "おやすみ")
+        XCTAssertEqual(p.secondaryRows.first?.text, "晚安")
+        p.setSecondary(nil)
+        p.listenToHit(hit, media: file, queue: queue)
+        await library.waitForCaptions()
+        XCTAssertEqual(p.state.subtitleURL, second)
+        XCTAssertEqual(p.state.subtitleOffset, 0.1, accuracy: 0.001)
+        XCTAssertEqual(library.captionPreferences.bindings[file.path], [first.path])
+        p.goBackToListening()
+        XCTAssertEqual(p.state.subtitleURL, first)
         settings.noHistory = true
         p.nudgeSubtitle(1)
         p.openMedia(url: file)
@@ -1059,17 +1075,29 @@ extension RegressionTests {
         XCTAssertEqual(work.primary?.tracks, [a,b])
         XCTAssertEqual(work.extra, [c])
         let p = libraryPlayer
-        p.openMedia(url: a)
+        defer { p.pause() }
+        let playlist = PlaybackQueue(source: .playlist("Evening"), items: [a, c], currentURL: a)
+        p.openMedia(url: a, queue: playlist)
         try await ready(p)
         p.cyclePlaybackMode()
+        p.stopAt(.work)
+        p.extendSleep()
+        XCTAssertEqual(p.sleepBoundary, .work)
+        XCTAssertNil(p.state.remainingSleepTime)
+        p.stopSleep()
+        XCTAssertEqual(p.state.playbackQueue.items, playlist.items)
         p.stopAt(.work)
         p.play()
         try await waitUntil { p.sleepBoundary == nil && !p.state.isPlaying }
         XCTAssertEqual(p.state.sourceURL, b)
+        XCTAssertEqual(p.state.playbackQueue.items, playlist.items)
+        XCTAssertEqual(p.state.playbackQueue.currentURL, a)
         XCTAssertNil(progress.record(for: c))
         let last = try XCTUnwrap(library.notes.sleep)
         XCTAssertEqual(last.map(\.kind), [.start, .stop])
         XCTAssertEqual(last.compactMap { library.notes.url($0.media) }, [a,b])
+        p.playNextItem()
+        XCTAssertEqual(p.state.sourceURL, c)
     }
 
     func testRapidLineNavigationAndGap() async throws {
@@ -1101,5 +1129,760 @@ extension RegressionTests {
             return art.image(at: CGSize(width: 20, height: 20))?.size.width
         }.value
         XCTAssertEqual(width, 20)
+    }
+}
+
+extension RegressionTests {
+    private func script(_ dir: URL, _ name: String, _ text: String = "Line") throws -> URL {
+        let url = dir.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "1\n00:00:01,000 --> 00:00:09,000\n\(text)\n".write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+
+    func testMultilingualDiscovery() throws {
+        func file(_ name: String) -> URL { sandbox.appendingPathComponent(name) }
+        let media = file("RJ990001/WAV/01.wav")
+        let jp = file("RJ990001/WAV/01.ja.srt")
+        for name in ["01_简中.srt","01【繁體中文】.srt","01.组甲.chs.srt","简体中文/01.srt","01.zh-Hant.lrc"] {
+            let zh = file("RJ990001/字幕/" + name)
+            XCTAssertEqual(SubtitleMatcher.rankedMatches(for: media, subtitles: [jp,zh],
+                                                         preferredLanguage: .chinese).first?.url, zh)
+        }
+        XCTAssertEqual(SubtitleMatcher.rankedMatches(for: file("RJ990001/WAV/01 おやすみ.wav"),
+                                                    subtitles: [file("RJ990001/字幕/简体中文/01.srt")]).count, 1)
+        let wrong = ["RJ990001/特典/01.srt","RJ990002/01.zh.srt","RJ990001/Free Talk/01.ja.srt"]
+        XCTAssertTrue(SubtitleMatcher.rankedMatches(for: media, subtitles: wrong.map(file)).isEmpty)
+        XCTAssertTrue(SubtitleMatcher.rankedMatches(for: file("RJ990001/通常版/WAV/01.wav"),
+                                                   subtitles: [file("RJ990001/囁き版/字幕/01.srt")]).isEmpty)
+        XCTAssertEqual(SubtitleMatcher.rankedMatches(for: file("Book/WAV/01.wav"),
+                                                    subtitles: [file("Book/字幕/简体中文/01.srt")]).count, 1)
+    }
+
+    func testPreferLanguageAcrossDirectoriesAndBlockForeignSecondary() async throws {
+        let root = try directory()
+        let audio = root.appendingPathComponent("RJ990001/WAV")
+        try FileManager.default.createDirectory(at: audio, withIntermediateDirectories: true)
+        let file = try silence(audio, "01")
+        let local = try script(audio, "01.ja.srt")
+        let zh = try script(root, "RJ990001/字幕/简体中文/01.srt")
+        let other = try script(root, "RJ990002/字幕/01.srt", "Other")
+        settings.preferredSubtitleLanguage = .chinese
+        await library.reloadIndex()
+        let p = libraryPlayer
+        p.openMedia(url: file)
+        try await waitUntil { p.state.subtitleURL != nil }
+        XCTAssertEqual(p.state.subtitleURL, zh)
+        library.importSubtitle(from: local, player: p)
+        p.setSecondary(other)
+        XCTAssertEqual(p.captionOptions.second, other.path)
+        p.openMedia(url: file)
+        try await waitUntil { p.state.subtitleURL == local }
+        XCTAssertNil(p.captionOptions.second)
+        XCTAssertFalse(p.subtitles.contains { $0.text.contains("Other") })
+    }
+}
+
+extension RegressionTests {
+    // Independent bytes, not a round trip through the decoder under test.
+    private var legacyChinese: Data {
+        Data("1\r\n00:00:04,000 --> 00:00:15,000\r\n".utf8)
+            + Data([0xc7, 0xeb, 0xc4, 0xfa, 0xbd, 0xf8, 0xc8, 0xeb])
+            + Data("\r\n\r\n2\r\n00:00:15,000 --> 00:00:18,000\r\n".utf8)
+            + Data([0xbe, 0xc3, 0xb5, 0xc8, 0xc1, 0xcb])
+            + Data("\r\n\r\n3\r\n00:00:18,000 --> 00:00:24,000\r\n".utf8)
+            + Data([0xb8, 0xd0, 0xd0, 0xbb, 0xc4, 0xfa, 0xbd, 0xf1, 0xc8, 0xd5, 0xb9, 0xe2, 0xc1, 0xd9])
+            + Data(" happiness\r\n".utf8)
+    }
+
+    func testLegacyChineseSubtitleBytesAndTimestamps() throws {
+        let file = sandbox.appendingPathComponent("01.srt")
+        try legacyChinese.write(to: file)
+        let cues = try SubtitleParser.parse(url: file)
+        XCTAssertEqual(cues.map(\.text), ["请您进入", "久等了", "感谢您今日光临 happiness"])
+        XCTAssertEqual(cues.map(\.start), [4, 15, 18])
+        XCTAssertEqual(cues.map(\.end), [15, 18, 24])
+        XCTAssertEqual(try Data(contentsOf: file), legacyChinese)
+    }
+
+    func testLegacySubtitleDetectionWithAmbiguousBytes() throws {
+        let samples: [(String, [UInt8])] = [
+            ("久等了", [0xbe, 0xc3, 0xb5, 0xc8, 0xc1, 0xcb]), // also valid Shift-JIS
+            ("欢迎回来", [0xbb, 0xb6, 0xd3, 0xad, 0xbb, 0xd8, 0xc0, 0xb4]),
+            ("𠀀扩展测试", [0x95, 0x32, 0x82, 0x36, 0xc0, 0xa9, 0xd5, 0xb9, 0xb2, 0xe2, 0xca, 0xd4]),
+            ("歡迎回來，晚安。", [0xc5, 0x77, 0xaa, 0xef, 0xa6, 0x5e, 0xa8, 0xd3, 0xa1, 0x41, 0xb1, 0xdf, 0xa6, 0x77, 0xa1, 0x43]),
+            ("おやすみなさい。", [0x82, 0xa8, 0x82, 0xe2, 0x82, 0xb7, 0x82, 0xdd, 0x82, 0xc8, 0x82, 0xb3, 0x82, 0xa2, 0x81, 0x42]),
+            ("Café – déjà vu", [0x43, 0x61, 0x66, 0xe9, 0x20, 0x96, 0x20, 0x64, 0xe9, 0x6a, 0xe0, 0x20, 0x76, 0x75]),
+            ("Straße", [0x53, 0x74, 0x72, 0x61, 0xdf, 0x65])
+        ]
+        let file = sandbox.appendingPathComponent("01.lrc")
+        for (expected, bytes) in samples {
+            try (Data("[00:01.50]".utf8) + Data(bytes)).write(to: file)
+            XCTAssertEqual(try SubtitleParser.parse(url: file).first?.text, expected)
+        }
+    }
+
+    func testSubtitleByteOrderAndBOM() throws {
+        let file = sandbox.appendingPathComponent("01.srt")
+        for encoding: String.Encoding in [.utf8, .utf16, .utf16LittleEndian, .utf16BigEndian] {
+            for line in ["Good night", "晚安 おやすみ 🎧", "A\u{feff}B"] {
+                let text = "1\n00:00:01,000 --> 00:00:05,000\n\(line)\n"
+                try XCTUnwrap(text.data(using: encoding)).write(to: file)
+                XCTAssertEqual(try SubtitleParser.parse(url: file).first?.text, line, "\(encoding)")
+            }
+        }
+        let ass = sandbox.appendingPathComponent("01.ass")
+        try "\u{feff}Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,晚安".write(
+            to: ass, atomically: true, encoding: .utf8)
+        XCTAssertEqual(try SubtitleParser.parse(url: ass, encoding: .utf8).first?.text, "晚安")
+        let vtt = sandbox.appendingPathComponent("01.vtt")
+        let wide = "WEBVTT\n\n00:01.000 --> 00:05.000\n<lang zh-Hant>晚安</lang>"
+        try XCTUnwrap(wide.data(using: .utf16BigEndian)).write(to: vtt)
+        XCTAssertEqual(CaptionSource.indexed(vtt).language, .traditional)
+        XCTAssertEqual(try SubtitleParser.parse(url: vtt).first?.text, "晚安")
+    }
+
+    func testEncodingConsistencyAcrossPlaybackAndSearch() async throws {
+        let dir = try directory()
+        let media = try silence(dir, "01", seconds: 30)
+        let file = dir.appendingPathComponent("01.zh.srt")
+        try legacyChinese.write(to: file)
+        let ja = try script(dir, "01.ja.srt", "どうぞ")
+        settings.preferredSubtitleLanguage = .chinese
+        await library.reloadIndex()
+        let p = libraryPlayer
+        defer { p.pause() }
+        p.openMedia(url: media)
+        try await ready(p)
+        await library.waitForCaptions()
+        p.seek(to: 16)
+        let originalItem = p.player.currentItem
+        let files = library.snapshot.items
+        let index = library.transcripts
+        let hits = await index.query("久等了", files: files, prefs: library.captionPreferences)
+        XCTAssertEqual(hits.first?.cue.text, "久等了")
+        XCTAssertEqual(p.activePrimary.first?.text, "久等了")
+        try await library.changeCaptionEncoding(.windowsCP1252, for: file)
+        XCTAssertEqual(p.activePrimary.first?.text, "¾ÃµÈÁË")
+        XCTAssertNil(library.captionPreferences.bindings[media.path])
+        let stale = await index.query("久等了", files: files, prefs: library.captionPreferences)
+        XCTAssertTrue(stale.isEmpty)
+        XCTAssertTrue(p.openSubtitle(url: file))
+        XCTAssertEqual(p.activePrimary.first?.text, "¾ÃµÈÁË")
+        library.importSubtitle(from: ja, player: p)
+        p.setSecondary(file)
+        p.nudgeSubtitle(0.4)
+        p.adjustSecondary(-0.2)
+        XCTAssertEqual(p.activeSecondary.first?.text, "¾ÃµÈÁË")
+        p.listen(try XCTUnwrap(p.activeSecondary.first))
+        p.pause()
+        p.toggleCaptionVisibility(ja)
+        try await library.changeCaptionEncoding(.gb18030, for: file)
+        XCTAssertEqual(p.hiddenCaption, ja)
+        XCTAssertEqual(p.state.subtitleOffset, 0.4)
+        XCTAssertEqual(p.captionOptions.secondOffset, -0.2)
+        XCTAssertEqual(try XCTUnwrap(p.secondaryRows.dropFirst().first).start, 15.2, accuracy: 0.001)
+        p.goBackToListening()
+        XCTAssertEqual(p.activeSecondary.first?.text, "久等了")
+        XCTAssertEqual(p.state.currentTime, 16, accuracy: 0.01)
+        XCTAssertTrue(p.player.currentItem === originalItem)
+        let restored = await index.query("久等了", files: files, prefs: library.captionPreferences)
+        XCTAssertEqual(restored.first?.file, file)
+        XCTAssertEqual(CaptionStore(directory: sandbox, root: sandbox).value.encoding(for: file), .gb18030)
+        p.openMedia(url: media)
+        await library.waitForCaptions()
+        XCTAssertEqual(p.secondaryCues.map(\.text), ["请您进入", "久等了", "感谢您今日光临 happiness"])
+        XCTAssertEqual(try Data(contentsOf: file), legacyChinese)
+    }
+
+    func testEncodingFailureAndTemporarySelection() async throws {
+        let dir = try directory()
+        let media = try silence(dir, "01", seconds: 30)
+        let file = dir.appendingPathComponent("01.srt")
+        try legacyChinese.write(to: file)
+        await library.reloadIndex()
+        let p = libraryPlayer
+        p.openMedia(url: media)
+        await library.waitForCaptions()
+        try await library.changeCaptionEncoding(.gb18030, for: file)
+        let store = sandbox.appendingPathComponent("subtitle-tracks-v2.plist")
+        let saved = try Data(contentsOf: store)
+        let prior = p.primaryCues
+        do {
+            try await library.changeCaptionEncoding(.utf8, for: file)
+            XCTFail("Malformed UTF-8 should not replace the loaded track")
+        } catch SubtitleParser.ParserError.unsupportedEncoding {}
+        XCTAssertEqual(p.primaryCues, prior)
+        XCTAssertEqual(library.captionPreferences.encoding(for: file), .gb18030)
+        settings.noHistory = true
+        try await library.changeCaptionEncoding(.windowsCP1252, for: file)
+        XCTAssertEqual(p.primaryCues.dropFirst().first?.text, "¾ÃµÈÁË")
+        XCTAssertEqual(try Data(contentsOf: store), saved)
+        settings.noHistory = false
+        await library.waitForCaptions()
+        XCTAssertEqual(p.primaryCues.dropFirst().first?.text, "久等了")
+        try await library.changeCaptionEncoding(.automatic, for: file)
+        XCTAssertEqual(CaptionStore(directory: sandbox, root: sandbox).value.encoding(for: file), .automatic)
+    }
+
+    func testEncodingLegacySettingsMoveAndReplacement() throws {
+        let dir = try directory()
+        let file = dir.appendingPathComponent("01.srt")
+        try legacyChinese.write(to: file)
+        var old = CaptionPreferences(root: dir.path)
+        old.shiftJIS = [file.path]
+        let store = sandbox.appendingPathComponent("subtitle-tracks-v2.plist")
+        try PropertyListEncoder().encode(old).write(to: store)
+        var prefs = CaptionStore(directory: sandbox, root: dir).value
+        XCTAssertEqual(prefs.encoding(for: file), .shiftJIS)
+        prefs.setEncoding(.gb18030, for: file)
+        let moved = dir.appendingPathComponent("02.srt")
+        try FileManager.default.moveItem(at: file, to: moved)
+        prefs.apply(LibraryChange(file, movingTo: moved))
+        XCTAssertEqual(prefs.encoding(for: file), .automatic)
+        XCTAssertEqual(prefs.encoding(for: moved), .gb18030)
+        _ = try script(dir, "02.srt", "新版本")
+        XCTAssertEqual(prefs.encoding(for: moved), .automatic)
+        prefs.setEncoding(.utf8, for: moved)
+        prefs.apply(LibraryChange(moved, movingTo: nil))
+        XCTAssertEqual(prefs.encoding(for: moved), .automatic)
+    }
+
+    func testSubtitleTimingAndFormatEdges() throws {
+        let dir = try directory()
+        let url = dir.appendingPathComponent("Timing.lrc")
+        try "[offset:+500]\n[00:10.00]A\n[00:13.00]\n[00:40]B\n[100:03.25]C".write(to: url, atomically: true, encoding: .utf8)
+        let raw = try SubtitleParser.parse(url: url)
+        XCTAssertEqual(raw.map(\.text), ["A","B","C"])
+        XCTAssertEqual(raw.first?.start, 10)
+        let aligned = SpokenTimeline.aligned(raw, lead: 0.25)
+        XCTAssertEqual(aligned.first?.start, 9.25)
+        XCTAssertEqual(aligned.first?.end, 12.25)
+        XCTAssertEqual(aligned.last?.start, 6002.5)
+        XCTAssertFalse(aligned.contains { $0.contains(90) })
+        let vtt = dir.appendingPathComponent("Overlap.vtt")
+        try "WEBVTT\n\n00:10.000 --> 00:13.000\n<lang ja>一</lang>\n\n00:11.000 --> 00:15.000\n二".write(to: vtt, atomically: true, encoding: .utf8)
+        let rows = try SubtitleParser.parse(url: vtt)
+        var cursor = SubtitleCursor(rows)
+        XCTAssertEqual(rows.first?.languages, [.japanese])
+        XCTAssertEqual(cursor.active(at: 11.5, in: rows).map(\.text), ["一","二"])
+        XCTAssertEqual(cursor.active(at: 13, in: rows).map(\.text), ["二"])
+        let sjis = dir.appendingPathComponent("Legacy.srt")
+        try XCTUnwrap("1\n00:00:02,000 --> 00:00:06,000\nこんにちは".data(using: .shiftJIS)).write(to: sjis)
+        XCTAssertEqual(try SubtitleParser.parse(url: sjis, encoding: .shiftJIS).first?.text, "こんにちは")
+    }
+
+    func testTwoSubtitleClocksAndSwap() async throws {
+        let dir = try directory()
+        let file = try silence(dir, "01", seconds: 20)
+        let ja = dir.appendingPathComponent("01.ja.srt")
+        let zh = dir.appendingPathComponent("01.zh.srt")
+        try "1\n00:00:10,000 --> 00:00:16,000\nJ".write(to: ja, atomically: true, encoding: .utf8)
+        try "1\n00:00:10,000 --> 00:00:13,000\n甲\n\n2\n00:00:13,000 --> 00:00:16,000\n乙".write(to: zh, atomically: true, encoding: .utf8)
+        let p = libraryPlayer
+        p.openMedia(url: file)
+        try await ready(p)
+        library.importSubtitle(from: ja, player: p)
+        p.setSecondary(zh)
+        let item = p.player.currentItem
+        for (time, text) in [(12.9, "甲"), (13.0, "乙"), (16.0, nil), (11.0, "甲")] {
+            p.seek(to: time)
+            XCTAssertEqual(p.activeSecondary.first?.text, text)
+            XCTAssertEqual(p.state.activeSubtitle?.text, text == nil ? nil : "J")
+        }
+        p.nudgeSubtitle(0.5)
+        XCTAssertEqual(p.secondaryRows.first?.start, 10)
+        p.adjustSecondary(-0.2)
+        p.swapCaptions()
+        XCTAssertEqual(p.state.subtitleOffset, -0.2)
+        XCTAssertEqual(p.captionOptions.secondOffset, 0.5)
+        XCTAssertEqual(p.activeSecondary.first?.text, "J")
+        XCTAssertEqual(p.state.currentTime, 11, accuracy: 0.01)
+        XCTAssertTrue(p.player.currentItem === item)
+        XCTAssertFalse(p.state.isPlaying)
+        p.setSecondary(ja.deletingLastPathComponent().appendingPathComponent("Missing.srt"))
+        XCTAssertEqual(p.captionOptions.second, ja.path)
+    }
+}
+
+extension RegressionTests {
+    func testWorkCaptionPreferenceFollowsFiveTracksAndReopens() async throws {
+        let dir = try directory().appendingPathComponent("RJ990009")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let tracks = try (1...5).map { try silence(dir,"0\($0)") }
+        for i in [1,3,5] { _ = try script(dir, "0\(i).zh-Hans.srt", "中\(i)") }
+        for i in [1,2,3,5] { _ = try script(dir, "0\(i).ja.srt", "日\(i)") }
+        _ = try script(dir, "02.en.srt", "EN")
+        await library.reloadIndex()
+        let p = libraryPlayer
+        p.openMedia(url: tracks[0])
+        await library.waitForCaptions()
+        XCTAssertEqual(p.state.subtitleURL?.lastPathComponent,"01.zh-Hans.srt")
+        p.setSecondary(dir.appendingPathComponent("01.ja.srt"))
+        library.applyCaptionsToWork()
+        for i in [2,3,4,5,1] {
+            p.openMedia(url: tracks[i-1])
+            await library.waitForCaptions()
+            XCTAssertEqual(p.primaryRows.first?.text, i == 4 ? nil : i == 2 ? "日2" : "中\(i)")
+            XCTAssertEqual(p.secondaryRows.first?.text, [2,4].contains(i) ? nil : "日\(i)")
+        }
+        p.openMedia(url: tracks[2])
+        await library.waitForCaptions()
+        library.disableTrackCaptions()
+        let next = makePlayer()
+        let reopened = LibraryViewModel(root: sandbox, support: sandbox, progress: progress, playlists: playlists, player: next)
+        await reopened.reloadIndex()
+        next.openMedia(url: tracks[2])
+        await reopened.waitForCaptions()
+        XCTAssertNil(next.state.subtitleURL)
+        reopened.followWorkCaptions()
+        await reopened.waitForCaptions()
+        XCTAssertEqual(next.secondaryRows.first?.text, "日3")
+        next.openMedia(url: tracks[0])
+        next.openMedia(url: tracks[1])
+        next.openMedia(url: tracks[4])
+        reopened.importSubtitle(from: dir.appendingPathComponent("05.ja.srt"), player: next)
+        await reopened.waitForCaptions()
+        XCTAssertEqual(next.primaryRows.first?.text,"日5")
+    }
+
+    func testAmbiguousTranslationsAndManualCorrection() async throws {
+        let dir = try directory()
+        let file = try silence(dir, "01")
+        let a = try script(dir, "01.组甲.chs.srt")
+        let b = try script(dir, "01.组乙.chs.srt")
+        let jp = try script(dir, "01.ja.srt")
+        await library.reloadIndex()
+        let catalog = library.captionCatalog
+        XCTAssertEqual(catalog.reverse[a], [file])
+        XCTAssertEqual(catalog.reverse[b], [file])
+        var prefs = CaptionPreferences()
+        let work = try XCTUnwrap(catalog.workIDs[file])
+        prefs.works[work] = [CaptionChoice(language: .simplified), CaptionChoice(language: .japanese)]
+        XCTAssertEqual(prefs.selection(media: file, catalog: catalog, global: .chinese), [jp])
+        prefs.works[work]?[0].translator = "组乙"
+        XCTAssertEqual(prefs.selection(media: file, catalog: catalog, global: .chinese), [b,jp])
+        prefs.languages[b.path] = .traditional
+        XCTAssertEqual(prefs.selection(media: file, catalog: catalog, global: .chinese), [jp])
+    }
+}
+
+extension RegressionTests {
+    func testSecondaryHitUsesAlignedTimeAndReturnsAcrossFiles() async throws {
+        let dir = try directory()
+        let file = try silence(dir,"01",seconds: 30)
+        let other = try silence(dir,"02",seconds: 30)
+        let ja = try script(dir,"01.ja.srt")
+        let zh = dir.appendingPathComponent("01.zh.srt")
+        try "1\n00:00:10,000 --> 00:00:14,000\n好梦".write(to: zh, atomically: true, encoding: .utf8)
+        _ = try script(dir,"02.ja.srt","翌日")
+        await library.reloadIndex()
+        let p = libraryPlayer
+        let queue = PlaybackQueue(items: [file, other], currentURL: file)
+        p.openMedia(url: file, queue: queue)
+        try await ready(p)
+        library.importSubtitle(from: ja, player: p)
+        p.nudgeSubtitle(0.5)
+        p.setSecondary(zh)
+        p.adjustSecondary(0.3)
+        p.seek(to: 22)
+        let item = p.player.currentItem
+        let hits = await library.transcripts.query("好梦", files: library.snapshot.items)
+        let hit = try XCTUnwrap(hits.first)
+        p.listenToHit(hit, media: file, queue: queue)
+        XCTAssertEqual(p.state.currentTime, 9.4, accuracy: 0.01)
+        XCTAssertEqual(p.secondaryRows.first?.start, 9.7)
+        XCTAssertTrue(p.player.currentItem === item)
+        XCTAssertEqual(p.state.subtitleURL, ja)
+        let more = await library.transcripts.query("翌日", files: library.snapshot.items)
+        p.listenToHit(try XCTUnwrap(more.first), media: other, queue: queue)
+        try await ready(p)
+        p.goBackToListening()
+        try await ready(p)
+        try await waitUntil { p.player.currentTime().seconds > 21.9 }
+        XCTAssertFalse(p.state.isPlaying)
+        XCTAssertEqual(p.state.subtitleURL, ja)
+        XCTAssertEqual(p.secondaryURL, zh)
+        XCTAssertEqual(p.captionOptions.secondOffset, 0.3)
+        XCTAssertEqual(p.state.playbackQueue.items, queue.items)
+    }
+
+    func testBilingualLookupAcrossFortyWorks() async throws {
+        let base = try directory()
+        for index in 0..<40 {
+            let dir = base.appendingPathComponent("RJ\(990000+index)")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            _ = try silence(dir,"01",seconds: 2)
+            for ja in [false,true] {
+                let url = dir.appendingPathComponent(ja ? "01.ja.lrc" : "01.zh.lrc")
+                let lines = (0..<100).map { line in
+                    String(format:"[%02d:%02d.00]",line/60,line%60) + (ja ? "日本" : "中文") +
+                    " \(index) / \(line)" + (line == 50 ? (ja ? " 対象" : " 限定") : "")
+                }
+                try lines.joined(separator:"\n").write(to: url, atomically: true, encoding: .utf8)
+            }
+        }
+        await library.reloadIndex()
+        let ix = library.transcripts, catalog = library.captionCatalog
+        let current = base.appendingPathComponent("RJ990039/01.wav")
+        let ordered = catalog.transcriptFiles(in: library.snapshot.items, current: current, selected: [], global: true)
+        let firstPage = await ix.query("中文", files: ordered)
+        XCTAssertEqual(firstPage.count, 100)
+        XCTAssertTrue(firstPage.allSatisfy { catalog.reverse[$0.file] == [current] })
+        let secondPage = await ix.query("中文", files: ordered, limit: 200)
+        XCTAssertEqual(secondPage.count, 200)
+        XCTAssertTrue(secondPage.dropFirst(100).allSatisfy { catalog.reverse[$0.file] != [current] })
+        let scoped = catalog.transcriptFiles(in: library.snapshot.items, current: current, selected: [], global: false)
+        XCTAssertEqual(scoped.count, 2)
+        for (query, language) in [("限定",CaptionLanguage.chinese),("対象",.japanese)] {
+            let hits = await ix.query(query, files: library.snapshot.items, language: language, catalog: catalog)
+            XCTAssertEqual(hits.count, 40)
+            for hit in hits {
+                let media = try XCTUnwrap(catalog.reverse[hit.file]?.first)
+                let peers = await ix.partners(hit, media: media, catalog: catalog, prefs: CaptionPreferences())
+                XCTAssertEqual(peers.count,1)
+                XCTAssertEqual(peers.first?.text.split(separator: " ").dropFirst().prefix(3),
+                               hit.cue.text.split(separator: " ").dropFirst().prefix(3))
+            }
+        }
+    }
+}
+
+extension RegressionTests {
+    func testCaptionMigrationLegacyRootReopenAndClear() async throws {
+        let root = try directory()
+        let support = try directory()
+        let old = root.appendingPathComponent("OldDocs")
+        try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)
+        let file = try silence(old, "01", seconds: 30)
+        let manual = try script(old, "Custom.ja.srt")
+        let second = old.appendingPathComponent("Other.zh.lrc")
+        try "[offset:+500]\n[00:10]好梦".write(to: second, atomically: true, encoding: .utf8)
+        let notesFile = support.appendingPathComponent("voice-library-v1.plist")
+        let bindingFile = support.appendingPathComponent("subtitle-matches.plist")
+        var notes = ListeningNotes()
+        notes.root = old.path
+        notes.captions = [file.path: [manual.path: CaptionPreference(offset: 0.5, second: second.path, secondOffset: -0.2)]]
+        let encoder = PropertyListEncoder()
+        let before = try encoder.encode(notes)
+        try before.write(to: notesFile)
+        let binding = try encoder.encode([file.path:manual.path])
+        try binding.write(to: bindingFile)
+        let new = root.appendingPathComponent("NewDocs")
+        try FileManager.default.moveItem(at: old, to: new)
+        let moved = new.appendingPathComponent("01.wav")
+        let p = makePlayer()
+        let lib = LibraryViewModel(root: new, support: support, progress: progress, playlists: playlists, player: p)
+        p.openMedia(url: moved)
+        await lib.waitForCaptions()
+        XCTAssertEqual(p.state.subtitleURL?.path,new.appendingPathComponent("Custom.ja.srt").path)
+        XCTAssertEqual(p.state.subtitleOffset,0.5)
+        XCTAssertEqual(p.captionOptions.secondOffset,0.3,accuracy: 0.0001)
+        XCTAssertEqual(p.secondaryRows.first?.start,9.7)
+        let active = try XCTUnwrap(p.secondaryURL)
+        lib.useFileLead(active,enabled: true)
+        XCTAssertEqual(p.secondaryRows.first?.start,9.2)
+        let reopened = CaptionStore(directory: support, root: new)
+        XCTAssertFalse(reopened.value.ignoresLead(moved,active))
+        XCTAssertEqual(reopened.value.bindings[moved.path]?.count,2)
+        XCTAssertEqual(try Data(contentsOf: notesFile),before)
+        XCTAssertEqual(try Data(contentsOf: bindingFile),binding)
+        lib.resetCaptionPreferences()
+        XCTAssertTrue(CaptionStore(directory: support, root: new).value.bindings.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: active.path))
+    }
+
+    func testCaptionPrivacyAndCorruptStore() async throws {
+        let dir = try directory()
+        let file = try silence(dir, "01")
+        let first = try script(dir,"01.ja.srt")
+        let other = try script(dir,"01.zh.srt")
+        let p = libraryPlayer
+        await library.reloadIndex()
+        p.openMedia(url: file)
+        library.importSubtitle(from: first, player: p)
+        p.setSecondary(other)
+        let stored = sandbox.appendingPathComponent("subtitle-tracks-v2.plist")
+        let data = try Data(contentsOf: stored)
+        settings.primarySize = 1.2
+        settings.noHistory = true
+        settings.primarySize = 1.6
+        p.swapCaptions()
+        p.nudgeSubtitle(0.5)
+        library.correctLanguage(.traditional,file: other)
+        library.applyCaptionsToWork()
+        library.disableTrackCaptions()
+        XCTAssertEqual(try Data(contentsOf: stored), data)
+        settings.noHistory = false
+        await library.waitForCaptions()
+        XCTAssertEqual(p.state.subtitleURL, first)
+        XCTAssertEqual(p.secondaryURL, other)
+        XCTAssertEqual(p.state.subtitleOffset,0)
+        XCTAssertNil(library.captionPreferences.languages[other.path])
+        XCTAssertEqual(settings.primarySize,1.2)
+        let broken = Data("broken".utf8)
+        try broken.write(to: stored)
+        let corrupt = CaptionStore(directory: sandbox, root: sandbox)
+        XCTAssertNotNil(corrupt.failure)
+        XCTAssertThrowsError(try corrupt.save(CaptionPreferences()))
+        XCTAssertEqual(try Data(contentsOf: stored),broken)
+    }
+
+    func testNestedReleasesKeepArtworkAndSubtitlesLocal() async throws {
+        let collection = sandbox.appendingPathComponent("RJ990090 Collection", isDirectory: true)
+        let first = collection.appendingPathComponent("RJ990091 Night", isDirectory: true)
+        let second = collection.appendingPathComponent("RJ990092 Rain", isDirectory: true)
+        let copy = sandbox.appendingPathComponent("Copy/RJ990091 Night", isDirectory: true)
+        for folder in [first, second, copy] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        let a = try silence(first, "01 Night")
+        let b = try silence(second, "01 Night")
+        let duplicate = try silence(copy, "01 Night")
+        let firstSubtitle = try script(first, "01 Night.zh.srt")
+        let secondSubtitle = try script(second, "01 Night.zh.srt")
+        let cover = first.appendingPathComponent("cover.jpg")
+        let illustration = second.appendingPathComponent("bonus illustration.jpg")
+        for photo in [cover, illustration, collection.appendingPathComponent("cover.jpg")] {
+            try Data().write(to: photo)
+        }
+        library.editNotes { $0.metadata["RJ990090"] = WorkInfo(title: "Ambiguous old title") }
+        await library.reloadIndex()
+        let firstWork = try XCTUnwrap(library.workTrack(for: a)?.0)
+        let secondWork = try XCTUnwrap(library.workTrack(for: b)?.0)
+        let copiedWork = try XCTUnwrap(library.workTrack(for: duplicate)?.0)
+        XCTAssertEqual(Set([firstWork.id, secondWork.id, copiedWork.id]).count, 3)
+        XCTAssertEqual(firstWork.cover, cover)
+        XCTAssertEqual(secondWork.images, [illustration])
+        XCTAssertNil(secondWork.cover)
+        XCTAssertNil(copiedWork.cover)
+        XCTAssertEqual(library.notes.metadata["RJ990090"]?.title, "Ambiguous old title")
+        XCTAssertEqual(library.captionCatalog.reverse[firstSubtitle], [a])
+        XCTAssertEqual(library.captionCatalog.reverse[secondSubtitle], [b])
+        XCTAssertTrue(library.captionCatalog.conflicts(duplicate, firstSubtitle))
+    }
+
+    func testSRTWhitespaceAndVTTNotesPreserveDialogue() throws {
+        let dir = try directory()
+        let srt = dir.appendingPathComponent("lines.srt")
+        try "1\r\n00:00:01,000 --> 00:00:02,000\r\nFirst line\r\nSecond line\r\n \t\r\n2\r\n00:00:03,000 --> 00:00:04,000\r\nNext\r\n3\r\n00:00:05,000 --> 00:00:06,000\r\nLast".write(to: srt, atomically: true, encoding: .utf8)
+        let rows = try SubtitleParser.parse(url: srt)
+        XCTAssertEqual(rows.map(\.text), ["First line\nSecond line", "Next", "Last"])
+        XCTAssertEqual(rows.map(\.start), [1, 3, 5])
+
+        let vtt = dir.appendingPathComponent("lines.vtt")
+        try "WEBVTT\n\nNOTE example\n00:01.000 --> 00:02.000\nNot dialogue\n\n00:03.000 --> 00:04.000\nThis is WEBVTT".write(to: vtt, atomically: true, encoding: .utf8)
+        XCTAssertEqual(try SubtitleParser.parse(url: vtt).map(\.text), ["This is WEBVTT"])
+    }
+
+    func testForeignSecondaryKeepsLocalOffsetAndScopesItsOwnOffset() async throws {
+        let own = try directory().appendingPathComponent("RJ990096", isDirectory: true)
+        let other = try directory().appendingPathComponent("RJ990097", isDirectory: true)
+        let primary = try script(own, "01.ja.srt", "Original")
+        let translation = other.appendingPathComponent("01.zh.lrc")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try "[offset:+500]\n[00:03]Translation".write(to: translation, atomically: true, encoding: .utf8)
+        let media = try silence(own, "01")
+        await library.reloadIndex()
+        let p = libraryPlayer
+        p.openMedia(url: media)
+        await library.waitForCaptions()
+        library.chooseCaption(translation, secondary: true)
+        await library.waitForCaptions()
+        p.nudgeSubtitle(0.6)
+        p.adjustSecondary(0.4)
+        library.useFileLead(translation, enabled: false)
+        let raw = try XCTUnwrap(p.secondaryCues.first)
+        let hit = TranscriptHit(file: translation, cue: raw, context: "")
+        let display = try XCTUnwrap(p.secondaryRows.first)
+        let lookup = p.lookupPreferences(for: media)
+        XCTAssertEqual(display.start, 2.6, accuracy: 0.001)
+        XCTAssertEqual(lookup.mediaCue(hit, media: media, primary: primary)?.start, display.start)
+        let saved = CaptionStore(directory: sandbox, root: sandbox).value
+        XCTAssertEqual(saved.offset(media, primary), 0.6, accuracy: 0.001)
+        XCTAssertEqual(saved.offset(media, translation), 0)
+        XCTAssertFalse(saved.ignoresLead(media, translation))
+        XCTAssertNil(saved.bindings[media.path])
+    }
+
+    func testFollowWorkPreservesLegacyOffsetsAndReplacedFileStartsFresh() throws {
+        let dir = try directory()
+        let media = try silence(dir, "01")
+        let a = try script(dir, "01.ja.srt")
+        let b = try script(dir, "01.zh.srt")
+        var prefs = CaptionPreferences()
+        prefs.bindings[media.path] = [a.path, b.path]
+        prefs.legacyPairs[media.path] = [a.path: CaptionPreference(offset: 0.5, second: b.path, secondOffset: -0.2)]
+        XCTAssertEqual(prefs.legacySecondary(for: media, primary: a), b)
+        prefs.followWork(media)
+        XCTAssertNil(prefs.bindings[media.path])
+        XCTAssertNil(prefs.legacySecondary(for: media, primary: a))
+        XCTAssertEqual(prefs.offset(media, a), 0.5, accuracy: 0.001)
+        XCTAssertEqual(prefs.offset(media, b, primary: a), 0.3, accuracy: 0.001)
+        prefs.setOffset(0.7, media: media, file: b)
+        prefs.ignoreLead[media.path] = [b.path]
+        XCTAssertTrue(prefs.ignoresLead(media, b))
+        _ = try script(dir, "01.zh.srt", "An updated version of this subtitle")
+        XCTAssertEqual(prefs.offset(media, b, primary: a), 0)
+        XCTAssertFalse(prefs.ignoresLead(media, b))
+        prefs.setOffset(0.2, media: media, file: b)
+        XCTAssertFalse(prefs.ignoresLead(media, b))
+    }
+
+    func testCaptionCatalogConflictsAndReindex() async throws {
+        let dir = try directory().appendingPathComponent("RJ990001")
+        let normal = dir.appendingPathComponent("SEあり")
+        let quiet = dir.appendingPathComponent("SEなし")
+        for folder in [normal,quiet] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let file = try silence(normal,"01")
+        let other = try silence(quiet,"01")
+        let ambiguous = try script(dir,"字幕/01.srt")
+        let local = try script(normal,"01.ja.srt")
+        await library.reloadIndex()
+        XCTAssertTrue((library.captionCatalog.reverse[ambiguous] ?? []).isEmpty)
+        XCTAssertEqual(library.captionCatalog.reverse[local],[file])
+        XCTAssertTrue(library.captionCatalog.forward[other]?.isEmpty == true)
+        let p = libraryPlayer
+        p.openMedia(url: file)
+        await library.waitForCaptions()
+        XCTAssertEqual(p.primaryRows.first?.text,"Line")
+        _ = try script(normal,"01.ja.srt","Changed")
+        await library.reloadIndex()
+        await library.waitForCaptions()
+        XCTAssertEqual(p.primaryRows.first?.text,"Changed")
+        XCTAssertEqual(p.state.sourceURL,file)
+    }
+}
+
+extension RegressionTests {
+    func testMixedVTTAndConflictingTags() async throws {
+        let work = try directory()
+        let audio = try silence(work,"01")
+        let vtt = work.appendingPathComponent("01.vtt")
+        try "WEBVTT\n\n00:01.000 --> 00:03.000\n<lang ja>夜</lang>\n<lang zh>晚上</lang>".write(to: vtt, atomically: true, encoding: .utf8)
+        let conflict = try script(work, "字幕/日本語/01.zh.srt")
+        await library.reloadIndex()
+        XCTAssertEqual(library.captionSource(vtt).language,.mixed)
+        XCTAssertTrue(library.captionSource(conflict).conflict)
+        let p = libraryPlayer
+        p.openMedia(url: audio)
+        await library.waitForCaptions()
+        XCTAssertEqual(p.state.subtitleURL, vtt)
+        library.correctLanguage(.chinese, file: conflict)
+        p.openMedia(url: audio)
+        await library.waitForCaptions()
+        XCTAssertEqual(p.state.subtitleURL, conflict)
+    }
+
+    func testCaptionRetimingVisibilityAndLoop() async throws {
+        let dir = try directory()
+        let audio = try silence(dir,"01", seconds: 20)
+        let ja = try script(dir,"01.ja.srt","Night")
+        let zh = try script(dir,"01.zh.srt","晚安")
+        let p = libraryPlayer
+        defer { p.pause(); p.stopSleep() }
+        await library.reloadIndex()
+        p.openMedia(url: audio)
+        try await ready(p)
+        library.importSubtitle(from: ja, player: p)
+        p.setSecondary(zh)
+        p.nudgeSubtitle(0.4)
+        p.adjustSecondary(-0.4)
+        p.setSleepTimer(duration: 1800)
+        p.listen(try XCTUnwrap(p.secondaryRows.first),repeating:true)
+        try await waitUntil { p.player.rate > 0 }
+        let item = p.player.currentItem
+        let rate = p.player.rate
+        let loop = try XCTUnwrap(p.clipRange)
+        XCTAssertEqual(loop.start,1.1,accuracy:0.01)
+        XCTAssertEqual(loop.end,9.4,accuracy:0.01)
+        p.toggleCaptionVisibility(zh)
+        p.swapCaptions()
+        XCTAssertEqual(p.hiddenCaption,zh)
+        XCTAssertTrue(p.primaryRows.isEmpty)
+        XCTAssertEqual(p.secondaryRows.first?.text,"Night")
+        p.toggleCaptionVisibility(zh)
+        XCTAssertEqual(p.primaryRows.first?.text,"晚安")
+        XCTAssertEqual(p.clipRange?.start,loop.start)
+        XCTAssertTrue(p.player.currentItem === item)
+        XCTAssertTrue(p.state.isSleepTimerRunning)
+        XCTAssertEqual(p.player.rate,rate)
+    }
+
+    func testPartnerOffsetOneToManyAndTouchingIntervals() async throws {
+        let dir = try directory()
+        let audio = try silence(dir,"01",seconds: 20)
+        let a = dir.appendingPathComponent("01.ja.srt")
+        let b = dir.appendingPathComponent("01.zh.srt")
+        try "1\n00:00:10,000 --> 00:00:16,000\n原文".write(to:a,atomically:true,encoding:.utf8)
+        try "1\n00:00:10,500 --> 00:00:13,500\n甲\n\n2\n00:00:13,500 --> 00:00:16,500\n乙\n\n3\n00:00:16,500 --> 00:00:19,500\n丙".write(to:b,atomically:true,encoding:.utf8)
+        await library.reloadIndex()
+        var prefs = CaptionPreferences()
+        prefs.offsets[audio.path] = [b.path:0.5]
+        let catalog = library.captionCatalog
+        let search = library.transcripts
+        let hits = await search.query("原文", files: library.snapshot.items)
+        let matches = await search.partners(try XCTUnwrap(hits.first),media:audio,catalog:catalog,prefs:prefs)
+        XCTAssertEqual(matches.map(\.text),["甲","乙"])
+        let reverse = await search.query("丙", files:library.snapshot.items)
+        let none = await search.partners(try XCTUnwrap(reverse.first),media:audio,catalog:catalog,prefs:prefs)
+        XCTAssertTrue(none.isEmpty)
+    }
+}
+
+extension RegressionTests {
+    func testManualSearchBindingAndRelink() async throws {
+        let dir = try directory()
+        let audio = try silence(dir,"01")
+        let manual = try script(dir,"Unrelated.ja.srt","手動")
+        let other = try script(dir,"Translation.zh.srt","手工")
+        await library.reloadIndex()
+        let p = libraryPlayer
+        p.openMedia(url: audio)
+        library.importSubtitle(from: manual, player: p)
+        p.setSecondary(other)
+        let prefs = library.captionPreferences
+        let lookup = library.captionCatalog.includingBindings(prefs)
+        XCTAssertEqual(lookup.reverse[manual],[audio])
+        XCTAssertNil(library.captionCatalog.reverse[manual])
+        let results = await library.transcripts.query("手工",files: library.snapshot.items)
+        let peers = await library.transcripts.partners(try XCTUnwrap(results.first),media:audio,catalog:lookup,prefs:prefs)
+        XCTAssertEqual(peers.first?.text,"手動")
+        var moved = prefs
+        let dest = dir.appendingPathComponent("New.zh.srt")
+        moved.apply(LibraryChange(other,movingTo:dest))
+        XCTAssertEqual(moved.bindings[audio.path],[manual.path,dest.path])
+        moved.apply(LibraryChange(dest))
+        XCTAssertEqual(moved.disconnected[audio.path],[dest.path])
+        XCTAssertEqual(moved.bindings[audio.path],[manual.path])
+    }
+
+    func testCaptionLegacyCollisionAndReadOnlyFallback() throws {
+        let dir = try directory()
+        let support = try directory()
+        let audio = try silence(dir,"01")
+        let one = try script(dir,"First.ja.srt")
+        let two = try script(dir,"Second.ja.srt")
+        let shared = try script(dir,"Common.zh.srt")
+        var notes = ListeningNotes()
+        notes.root = dir.path
+        notes.captions = [audio.path: [
+            one.path: CaptionPreference(offset: 0.5, second: shared.path, secondOffset: -0.2),
+            two.path: CaptionPreference(offset: -0.4, second: shared.path, secondOffset: 0.1)
+        ]]
+        let encoder = PropertyListEncoder()
+        try encoder.encode(notes).write(to:support.appendingPathComponent("voice-library-v1.plist"))
+        try encoder.encode([audio.path:one.path]).write(to:support.appendingPathComponent("subtitle-matches.plist"))
+        let store = CaptionStore(directory:support,root:dir)
+        XCTAssertEqual(store.value.offset(audio,shared,primary:one),0.3,accuracy:0.001)
+        XCTAssertEqual(store.value.offset(audio,shared,primary:two),-0.3,accuracy:0.001)
+        let file = support.appendingPathComponent("subtitle-tracks-v2.plist")
+        let invalid = Data("partial".utf8)
+        try invalid.write(to:file)
+        let fallback = CaptionStore(directory:support,root:dir)
+        XCTAssertNotNil(fallback.failure)
+        XCTAssertEqual(fallback.value.bindings[audio.path],[one.path,shared.path])
+        XCTAssertThrowsError(try fallback.save(store.value))
+        XCTAssertEqual(try Data(contentsOf:file),invalid)
     }
 }

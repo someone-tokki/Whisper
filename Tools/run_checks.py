@@ -14,12 +14,13 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--ui", action="store_true", help="run XCUITest with generated fixtures (requires ffmpeg)")
+parser.add_argument("--subtitles", action="store_true", help="benchmark local subtitle lookup and timing over ten runs")
 parser.add_argument("--scroll", action="store_true", help="measure synchronous scroll work on a synthetic 10,000-row search list")
 parser.add_argument("--destination", default="platform=iOS Simulator,name=iPhone 17e,OS=latest")
 parser.add_argument("--only", action="append", help="repeat to select tests such as TouchTests/testVideoControls")
 args = parser.parse_args()
-if args.scroll and (args.ui or args.only):
-    parser.error("Run --scroll separately from --ui and --only")
+if (args.scroll or args.subtitles) and (args.ui or args.only or (args.scroll and args.subtitles)):
+    parser.error("Run each benchmark separately from --ui and --only")
 destination = args.destination
 if not destination.startswith("platform=iOS Simulator,"):
     raise SystemExit("Pass an iOS simulator destination")
@@ -37,6 +38,10 @@ with tempfile.TemporaryDirectory(prefix="whisper-tests-") as tmp:
                   f'PRODUCT_BUNDLE_IDENTIFIER = "{bundle}.$(TARGET_NAME:rfc1034identifier)";', text)
     if not args.ui:
         shutil.copytree(root / "WhisperTests", work / "WhisperTests")
+        if args.subtitles:
+            args.only = ["RegressionTests/testSubtitleBenchmarks"]
+            with (work / "WhisperTests/RegressionTests.swift").open("a") as tests:
+                tests.write("\n" + (root / "Tools/SubtitleBenchmarks.swift").read_text())
         if args.scroll:
             args.only = ["RegressionTests/testTenThousandSearchScroll"]
             model = work / "AsmrPlayer/ViewModels/LibraryViewModel.swift"
@@ -77,14 +82,24 @@ extension LibraryViewModel {
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         try? FileManager.default.removeItem(at: AppStorageLocation.applicationSupportDirectory.appendingPathComponent("playback-progress.plist"))
         try? FileManager.default.removeItem(at: AppStorageLocation.applicationSupportDirectory.appendingPathComponent("voice-library-v1.plist"))
-        for key in ["audio.reading","audio.privateDisplay","audio.noHistory","audio.libraryLock","audio.fadeSeconds"] {
+        for file in ["subtitle-tracks-v2.plist", "subtitle-matches.plist"] {
+            try? FileManager.default.removeItem(at: AppStorageLocation.applicationSupportDirectory.appendingPathComponent(file))
+        }
+        for key in ["audio.primarySize","audio.secondarySize","audio.reading","audio.privateDisplay","audio.noHistory","audio.libraryLock","audio.fadeSeconds"] {
             UserDefaults.standard.removeObject(forKey: key)
         }
-        for fixture in ["RJ990001 Night", "RJ990002 Rain", "Readme.txt"] {
+        for fixture in ["RJ990001 Night", "RJ990002 Rain", "Readme.txt", "Silence.zh.srt"] {
             try? FileManager.default.removeItem(at: dir.appendingPathComponent(fixture))
         }
         let silence = Data(base64Encoded: "WAV_HEADER")! + Data(repeating: 128, count: 480000)
         try! silence.write(to: dir.appendingPathComponent("Silence.wav"))
+        if CommandLine.arguments.contains("--legacy-chinese") {
+            let script = Data("1\n00:00:00,000 --> 00:00:24,000\n".utf8)
+                + Data([0xbe, 0xc3, 0xb5, 0xc8, 0xc1, 0xcb])
+                + Data("\n\n2\n00:00:24,000 --> 00:00:45,000\n".utf8)
+                + Data([0xc7, 0xeb, 0xc4, 0xfa, 0xbd, 0xf8, 0xc8, 0xeb])
+            try! script.write(to: dir.appendingPathComponent("Silence.zh.srt"))
+        }
         try! silence.write(to: dir.appendingPathComponent("ToDelete.wav"))
         try! Data(base64Encoded: "PAYLOAD")!.write(to: dir.appendingPathComponent("Sample.mp4"))
         try! "1\n00:00:00,000 --> 00:01:59,000\nCaption\n".write(to: dir.appendingPathComponent("Sample.en.srt"), atomically: true, encoding: .utf8)
@@ -105,6 +120,9 @@ extension LibraryViewModel {
                     let folder = dir.appendingPathComponent(name + "/" + edition + "/WAV")
                     try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                     try! silence.write(to: folder.appendingPathComponent("03 Night.wav"))
+                    if CommandLine.arguments.contains("--bilingual") {
+                        try! "1\n00:00:00,000 --> 00:00:15,000\n静かな夜\n\n2\n00:00:15,000 --> 00:00:22,000\n星空\n".write(to: folder.appendingPathComponent("03 Night.ja.srt"), atomically: true, encoding: .utf8)
+                    }
                     try! "1\n00:00:00,000 --> 00:00:22,000\nQuiet night\n\n2\n00:00:25,000 --> 00:00:30,000\nRain\n".write(to: folder.appendingPathComponent("03 Night.en.srt"), atomically: true, encoding: .utf8)
                 }
             }

@@ -7,7 +7,7 @@ struct NowPlayingView: View {
     @State private var gallery: VoiceWork?
 
     private var side: CGFloat {
-        let allowance: CGFloat = player.state.remainingSleepTime == nil ? 134 : 174
+        let allowance: CGFloat = player.state.sleepTimer.isActive ? 174 : 134
         return max(48, min(164, height - allowance))
     }
 
@@ -44,8 +44,8 @@ struct NowPlayingView: View {
                         .offset(y: 6 * (1 - contentProgress))
                 }
 
-                if let remaining = player.state.remainingSleepTime {
-                    Label(L10n.format("睡眠定时 %@", MediaMetadataFormatter.time(remaining)), systemImage: "timer")
+                if player.state.sleepTimer.isActive {
+                    Label(player.state.sleepTimer.status, systemImage: "timer")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.white.opacity(0.75))
                         .padding(.horizontal, 12)

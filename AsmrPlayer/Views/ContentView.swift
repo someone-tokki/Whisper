@@ -142,7 +142,7 @@ struct ContentView: View {
             get: { library.conflictingSubtitle != nil && player.state.sourceURL != nil },
             set: { if !$0 { library.conflictingSubtitle = nil } }
         ), titleVisibility: .visible, presenting: library.conflictingSubtitle) { file in
-            Button("仍然加载") { library.importSubtitle(from: file, player: player) }
+            Button("仍然加载") { library.chooseCaption(file, secondary: library.conflictIsSecondary && player.state.subtitleURL != nil) }
             Button("取消", role: .cancel) {}
         } message: { Text($0.lastPathComponent) }
         .alert("提示", isPresented: Binding(

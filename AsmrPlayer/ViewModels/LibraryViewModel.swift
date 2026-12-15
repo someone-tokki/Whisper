@@ -21,12 +21,17 @@ final class LibraryViewModel: ObservableObject {
     @Published private(set) var works: [VoiceWork] = []
     @Published private(set) var notes: ListeningNotes
     let notebook: ListeningStore
+    private(set) var captionCatalog = CaptionCatalog()
     private var worksTask: Task<Void, Never>?
     @Published var conflictingSubtitle: URL?
     var searchableItems: [LibraryItem] { snapshot.items }
 
     private let fileManager = FileManager.default
-    private let subtitleMemoryStore: SubtitleMemoryStore
+    private let captionStore: CaptionStore
+    @Published private(set) var captionPreferences: CaptionPreferences
+    private var sessionCaptions: UUID?
+    private var privacyObserver: AnyCancellable?
+    var conflictIsSecondary = false
     let rootDirectory: URL
     private let support: URL
     private let progressStore: PlaybackProgressStore
@@ -36,6 +41,7 @@ final class LibraryViewModel: ObservableObject {
     private var lastDirectorySignature = ""
     private var lastRootSignature = ""
     private var syncTask: Task<Void, Never>?
+    private var indexPublication: Task<Void, Never>?
     private var searchIndexTask: Task<LibrarySnapshot, Never>?
     private var subtitleTask: Task<Void, Never>?
     private var languageObserver: AnyCancellable?
@@ -53,7 +59,14 @@ final class LibraryViewModel: ObservableObject {
         self.playlistStore = playlists
         self.player = player
         playlists.player = player
-        subtitleMemoryStore = SubtitleMemoryStore(directory: support, root: directory)
+        captionStore = CaptionStore(directory: support, root: directory)
+        captionPreferences = captionStore.value
+        if let error = captionStore.failure { errorMessage = error.localizedDescription }
+        privacyObserver = player.settings.$noHistory.dropFirst().sink { [weak self] enabled in
+            guard let self, !enabled else { return }
+            self.captionPreferences = self.captionStore.value
+            if let url = self.player?.state.sourceURL { self.autoLoadSubtitle(for: url) }
+        }
         retryPendingChange()
         player.library = self
         player.subtitleAutoloadHandler = { [weak self] mediaURL in
@@ -63,7 +76,8 @@ final class LibraryViewModel: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self, let player = self.player, let url = player.state.sourceURL,
                       player.settings.preferredSubtitleLanguage == language,
-                      self.subtitleMemoryStore.subtitle(for: url) == nil else { return }
+                      self.captionPreferences.bindings[url.path] == nil,
+                      self.sessionCaptions != player.activeDurationToken else { return }
                 self.autoLoadSubtitle(for: url)
             }
         }
@@ -75,6 +89,7 @@ final class LibraryViewModel: ObservableObject {
         worksTask?.cancel()
         syncTask?.cancel()
         searchIndexTask?.cancel()
+        indexPublication?.cancel()
         subtitleTask?.cancel()
     }
 
@@ -127,9 +142,7 @@ final class LibraryViewModel: ObservableObject {
 
     func reloadIndex() async {
         scheduleSearchIndexRefresh()
-        _ = await searchIndexTask?.value
-        while isIndexing && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }
-        await worksTask?.value
+        await waitForIndex()
     }
 
     func enter(_ item: LibraryItem) {
@@ -189,10 +202,9 @@ final class LibraryViewModel: ObservableObject {
     func importSubtitle(from url: URL, player: PlayerViewModel, remember: Bool = true) {
         conflictingSubtitle = nil
         if player.openSubtitle(url: url), let mediaURL = player.state.sourceURL {
-            subtitleTask?.cancel()
-            guard remember, !player.settings.noHistory else { return }
-            do { try subtitleMemoryStore.save(subtitle: url, for: mediaURL) }
-            catch { errorMessage = L10n.format("无法保存字幕关联：%@", error.localizedDescription) }
+            cancelCaptionLoad()
+            guard remember, !player.settings.noHistory, !captionCatalog.conflicts(mediaURL, url) else { return }
+            saveCaptionSettings(pin: true)
         }
     }
 
@@ -398,7 +410,10 @@ final class LibraryViewModel: ObservableObject {
 
     private func applyMetadata(_ change: LibraryChange) throws {
         try progressStore.apply(change)
-        try subtitleMemoryStore.apply(change)
+        var stored = captionStore.value
+        stored.apply(change)
+        try captionStore.save(stored)
+        captionPreferences.apply(change)
         try playlistStore.apply(change)
         try notebook.edit { $0.apply(change) }
         notes = notebook.value
@@ -524,6 +539,17 @@ final class LibraryViewModel: ObservableObject {
         }
     }
 
+    private func waitForIndex() async {
+        // A second refresh can replace the index while we are awaiting its publication.
+        while !Task.isCancelled {
+            let publication = indexPublication
+            await publication?.value
+            let grouping = worksTask
+            await grouping?.value
+            if publication?.isCancelled != true && grouping?.isCancelled != true && !isIndexing { return }
+        }
+    }
+
     private func scheduleSearchIndexRefresh() {
         searchIndexTask?.cancel()
         isIndexing = true
@@ -531,7 +557,8 @@ final class LibraryViewModel: ObservableObject {
             LibraryScanner.scan(in: rootDirectory)
         }
         searchIndexTask = task
-        Task { [weak self] in
+        indexPublication?.cancel()
+        indexPublication = Task { [weak self] in
             let result = await task.value
             guard !task.isCancelled else { return }
             self?.snapshot = result
@@ -554,19 +581,44 @@ final class LibraryViewModel: ObservableObject {
 
     private func rebuildWorks() {
         worksTask?.cancel()
-        let index = snapshot, current = notes
+        let index = snapshot, current = notes, priorCatalog = captionCatalog
         worksTask = Task { [weak self] in
             let task = Task.detached(priority: .utility) {
-                let works = VoiceWork.build(index: index, notes: current)
-                return (works, VoiceWork.trackKeywords(works))
+                let attribution = WorkAttribution(index: index, notes: current)
+                let works = VoiceWork.build(index: index, notes: current, attribution: attribution)
+                let catalog = CaptionCatalog(index: index, notes: current, previous: priorCatalog, attribution: attribution)
+                return (works, VoiceWork.trackKeywords(works), catalog, attribution.legacyAliases)
             }
-            let (works, keywords) = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
-            guard !Task.isCancelled, self?.snapshot.id == index.id else { return }
-            self?.trackKeywords = keywords
-            self?.worksRevision = UUID()
-            self?.works = works
-            self?.player?.refreshWorkArtwork()
+            let (works, keywords, catalog, aliases) = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+            guard !Task.isCancelled, let self, self.snapshot.id == index.id else { return }
+            if !index.failed { self.migrateWorkSettings(aliases) }
+            self.captionCatalog = catalog
+            self.trackKeywords = keywords
+            self.worksRevision = UUID()
+            self.works = works
+            self.player?.refreshWorkArtwork()
+            guard let player = self.player, let media = player.state.sourceURL,
+                  self.sessionCaptions != player.activeDurationToken, priorCatalog.workIDs[media] != nil else { return }
+            let related = (catalog.forward[media] ?? []).map(\.url) + [player.state.subtitleURL, player.secondaryURL].compactMap { $0 }
+            if priorCatalog.forward[media] != catalog.forward[media] || priorCatalog.workIDs[media] != catalog.workIDs[media] ||
+                related.contains(where: { priorCatalog.scripts[$0] != catalog.scripts[$0] }) {
+                self.autoLoadSubtitle(for: media)
+            }
         }
+    }
+
+    private func migrateWorkSettings(_ aliases: [String: String]) {
+        guard !aliases.isEmpty else { return }
+        let metadata = WorkAttribution.migrating(notes.metadata, aliases: aliases)
+        let members = notes.members.mapValues { aliases[$0] ?? $0 }
+        if metadata != notes.metadata || members != notes.members {
+            do {
+                try notebook.edit { $0.metadata = metadata; $0.members = members }
+                notes = notebook.value
+            } catch { errorMessage = error.localizedDescription }
+        }
+        let choices = WorkAttribution.migrating(captionPreferences.works, aliases: aliases)
+        if choices != captionPreferences.works { updatePreferences { $0.works = choices } }
     }
 
     func openTrack(_ url: URL, in work: VoiceWork, edition: VoiceEdition?) {
@@ -609,70 +661,217 @@ final class LibraryViewModel: ObservableObject {
         )
     }
 
-    private func autoLoadSubtitle(for url: URL) {
+    func cancelCaptionLoad() {
+        subtitleTask?.cancel()
+        sessionCaptions = player?.activeDurationToken
+        conflictingSubtitle = nil
+    }
+
+    func waitForCaptions() async { await subtitleTask?.value }
+
+    private func commitPreferences(_ next: CaptionPreferences) throws {
+        if player?.settings.noHistory != true { try captionStore.save(next) }
+        captionPreferences = next
+    }
+
+    private func updatePreferences(_ body: (inout CaptionPreferences) -> Void) {
+        var next = captionPreferences
+        body(&next)
+        do { try commitPreferences(next) }
+        catch { errorMessage = L10n.format("无法保存字幕关联：%@", error.localizedDescription) }
+    }
+
+    func saveCaptionSettings(pin: Bool) {
+        guard let player, !player.settings.noHistory, let media = player.state.sourceURL,
+              let first = player.state.subtitleURL else { return }
+        let second = player.secondaryURL
+        let allowedFirst = !captionCatalog.conflicts(media, first)
+        let allowedSecond: URL? = second.flatMap { captionCatalog.conflicts(media, $0) ? nil : $0 }
+        guard allowedFirst || allowedSecond != nil else { return }
+        updatePreferences { prefs in
+            if pin && allowedFirst {
+                prefs.bindings[media.path] = [first.path, allowedSecond?.path].compactMap { $0 }
+                prefs.disconnected[media.path] = nil
+            }
+            if allowedFirst { prefs.setOffset(player.state.subtitleOffset, media: media, file: first) }
+            if let allowedSecond {
+                prefs.setOffset(player.captionOptions.secondOffset, media: media, file: allowedSecond)
+            }
+        }
+    }
+
+    func isTemporaryCaption(_ file: URL) -> Bool {
+        guard let player, let media = player.state.sourceURL else { return false }
+        return player.settings.noHistory || captionCatalog.conflicts(media, file)
+    }
+
+    func captionSource(_ url: URL) -> CaptionSource {
+        var source = captionCatalog.sources[url] ?? CaptionSource(url)
+        source.language = captionPreferences.language(source)
+        return source
+    }
+
+    func useFileLead(_ file: URL, enabled: Bool) {
+        guard let player, let media = player.state.sourceURL else { return }
+        if isTemporaryCaption(file) {
+            player.useSessionFileLead(file, enabled: enabled)
+            return
+        }
+        updatePreferences { prefs in
+            let offset = prefs.offset(media, file, primary: player.state.subtitleURL)
+            prefs.setOffset(offset, media: media, file: file)
+            if enabled { prefs.ignoreLead[media.path]?.remove(file.path) }
+            else { prefs.ignoreLead[media.path, default: []].insert(file.path) }
+        }
+        player.rebuildCaptions()
+    }
+
+    func resetCaptionPreferences() {
+        guard player?.settings.noHistory != true else { return }
+        cancelCaptionLoad()
+        updatePreferences { $0 = CaptionPreferences(root: rootDirectory.path) }
+        if let media = player?.state.sourceURL { autoLoadSubtitle(for: media) }
+        Task { await transcripts.clear() }
+    }
+
+    func correctLanguage(_ language: CaptionLanguage?, file: URL) {
+        updatePreferences { $0.languages[file.path] = language }
+    }
+
+    // Decoding is a property of the file. Changing it must not pin an automatic
+    // selection, reset timing, or stop following the work on the next track.
+    func changeCaptionEncoding(_ choice: SubtitleEncoding, for file: URL) async throws {
+        guard let player, choice != captionPreferences.encoding(for: file) else { return }
+        let token = player.activeDurationToken
+        let temporary = player.settings.noHistory
+        let rows = try await Task.detached(priority: .userInitiated) {
+            try SubtitleParser.parse(url: file, encoding: choice.stringEncoding)
+        }.value
+        guard !Task.isCancelled, token == player.activeDurationToken, temporary == player.settings.noHistory,
+              file == player.state.subtitleURL || file == player.secondaryURL else { return }
+        var next = captionPreferences
+        next.setEncoding(choice, for: file)
+        try commitPreferences(next)
+        player.updateCaptionText(rows, for: file)
+    }
+
+    func disableTrackCaptions() {
+        guard let file = player?.state.sourceURL else { return }
+        cancelCaptionLoad()
+        player?.clearCaptions()
+        updatePreferences { $0.bindings[file.path] = [] }
+    }
+
+    func followWorkCaptions() {
+        guard let file = player?.state.sourceURL else { return }
+        updatePreferences { $0.followWork(file) }
+        autoLoadSubtitle(for: file)
+    }
+
+    func applyCaptionsToWork() {
+        guard let player, let media = player.state.sourceURL, let work = captionCatalog.workIDs[media] else { return }
+        let files = [player.state.subtitleURL, player.secondaryURL].compactMap { $0 }
+        let selections = files.map { captionSource($0) }
+        guard selections.allSatisfy({ $0.language != .unknown && !captionCatalog.conflicts(media, $0.url) }) else {
+            errorMessage = L10n.string("请先确认本作品的字幕语言")
+            return
+        }
+        updatePreferences { prefs in
+            prefs.works[work] = selections.map { CaptionChoice(language: $0.language, translator: $0.translator) }
+            prefs.bindings[media.path] = nil
+            prefs.disconnected[media.path] = nil
+        }
+    }
+
+    func chooseCaption(_ file: URL, secondary: Bool, sessionOffset: Double? = nil) {
+        guard let player, let media = player.state.sourceURL, let token = player.activeDurationToken else { return }
+        if secondary && (player.state.subtitleURL == nil || file == player.state.subtitleURL) {
+            player.errorMessage = L10n.string("请另选有时间码的字幕")
+            return
+        }
+        cancelCaptionLoad()
+        let encoding = captionPreferences.encoding(for: file)
+        subtitleTask = Task { [weak self, weak player] in
+            let rows = await Task.detached(priority: .userInitiated) {
+                try? SubtitleParser.parse(url: file, encoding: encoding.stringEncoding)
+            }.value
+            guard !Task.isCancelled, let self, let player, player.activeDurationToken == token else { return }
+            guard let rows else {
+                self.errorMessage = L10n.string("请另选有时间码的字幕")
+                return
+            }
+            if !player.state.subtitlesEnabled && sessionOffset == nil { player.setSubtitlesEnabled(true) }
+            let conflicts = self.captionCatalog.conflicts(media, file)
+            let remember = sessionOffset == nil && !conflicts
+            if secondary {
+                player.replaceSecondary(file, cues: rows, save: remember)
+            } else if file == player.secondaryURL {
+                player.swapCaptions(save: remember)
+            } else {
+                let second = player.secondaryURL
+                let other = player.secondaryCues
+                player.installPair(file, rows, second, other, automatic: false, firstOffset: sessionOffset)
+                if remember { self.saveCaptionSettings(pin: true) }
+            }
+            if conflicts {
+                player.statusMessage = L10n.string("跨作品字幕仅本次使用")
+            }
+        }
+    }
+
+    func autoLoadSubtitle(for url: URL) {
         subtitleTask?.cancel()
         guard let player, let token = player.activeDurationToken else { return }
         let language = player.settings.preferredSubtitleLanguage
-        var remembered = subtitleMemoryStore.subtitle(for: url)
         conflictingSubtitle = nil
-        if let saved = remembered, WorkIdentity.conflict(url, saved) {
-            conflictingSubtitle = saved
-            remembered = nil
-        }
-        let index = searchIndexTask
-        let directory = url.deletingLastPathComponent()
-        let siblings = pathKey(for: directory) == pathKey(for: currentDirectory) ? items : []
-        subtitleTask = Task.detached(priority: .userInitiated) { [weak player] in
-            var match = remembered.flatMap(Self.readSubtitle)
-            let stem = MediaLibrary.displayName(for: url).lowercased()
-            if match == nil, !Task.isCancelled, !siblings.isEmpty {
-                let sameTitle = siblings.filter { $0.kind == .subtitle && $0.title.lowercased().hasPrefix(stem) }
-                match = Self.match(url, candidates: sameTitle.map(\.url), language: language)
-            }
-            if match == nil && !Task.isCancelled {
-                let local = (try? FileManager.default.contentsOfDirectory(
-                    at: directory, includingPropertiesForKeys: nil, options: .skipsHiddenFiles
-                )) ?? []
-                let candidates = local.filter { MediaLibrary.subtitleExtensions.contains($0.pathExtension.lowercased()) }
-                let prefixed = candidates.filter {
-                    let name = MediaLibrary.displayName(for: $0).lowercased()
-                    return name.hasPrefix(stem)
+        sessionCaptions = nil
+        subtitleTask = Task { [weak self, weak player] in
+            guard let self else { return }
+            await waitForIndex()
+            guard !Task.isCancelled, player?.activeDurationToken == token else { return }
+            let catalog = captionCatalog, prefs = captionPreferences
+            let revision = worksRevision
+            let task = Task.detached(priority: .userInitiated) { () -> LoadedCaptions in
+                var files = prefs.selection(media: url, catalog: catalog, global: language)
+                let explicit = prefs.bindings[url.path] != nil ||
+                    catalog.workIDs[url].flatMap { prefs.works[$0] } != nil
+                if !explicit && catalog.workIDs[url] == nil {
+                    let directory = url.deletingLastPathComponent()
+                    let local = (try? FileManager.default.contentsOfDirectory(at: directory,
+                        includingPropertiesForKeys: nil, options: .skipsHiddenFiles))?.filter {
+                        MediaLibrary.subtitleExtensions.contains($0.pathExtension.lowercased())
+                    } ?? []
+                    files = SubtitleMatcher.rankedMatches(for: url, subtitles: local,
+                                                         preferredLanguage: language, root: prefs.root.isEmpty ? nil : URL(fileURLWithPath: prefs.root)).map(\.url)
                 }
-                match = Self.match(url, candidates: prefixed, language: language)
-                if match == nil, prefixed.count < candidates.count, !Task.isCancelled {
-                    match = Self.match(url, candidates: candidates, language: language)
+                var result = LoadedCaptions()
+                for (i, file) in files.enumerated() {
+                    if Task.isCancelled { break }
+                    if catalog.conflicts(url, file) {
+                        result.conflict = file
+                        result.secondaryConflict = i > 0
+                        continue
+                    }
+                    if let rows = try? SubtitleParser.parse(url: file, encoding: prefs.encoding(for: file).stringEncoding) {
+                        if result.first == nil { result.first = file; result.primary = rows }
+                        else if file != result.first { result.second = file; result.secondary = rows }
+                        if result.second != nil || (!explicit && catalog.workIDs[url] == nil) { break }
+                    }
                 }
-                if match == nil, !Task.isCancelled, let index {
-                    let items = await index.value.items
-                    let others = items.lazy.filter { $0.kind == .subtitle && $0.url.deletingLastPathComponent() != directory }
-                    match = Self.match(url, candidates: others.map(\.url), language: language)
-                }
+                return result
             }
-            guard !Task.isCancelled, let result = match else { return }
-            await MainActor.run { [weak player] in
-                guard !Task.isCancelled, let player, player.activeDurationToken == token,
-                      player.settings.preferredSubtitleLanguage == language,
-                      FileManager.default.fileExists(atPath: result.url.path) else { return }
-                player.installSubtitles(result.cues, from: result.url, automatic: true)
+            let result = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+            guard !Task.isCancelled, let player, player.activeDurationToken == token,
+                  player.settings.preferredSubtitleLanguage == language else { return }
+            guard revision == worksRevision, !isIndexing else {
+                autoLoadSubtitle(for: url)
+                return
             }
+            conflictIsSecondary = result.secondaryConflict
+            conflictingSubtitle = result.conflict
+            guard let first = result.first else { player.clearCaptions(); return }
+            player.installPair(first, result.primary, result.second, result.secondary, automatic: true)
         }
-    }
-
-    private nonisolated static func match(_ url: URL, candidates: [URL], language: SubtitleLanguage) -> ParsedSubtitle? {
-        guard !candidates.isEmpty, !Task.isCancelled else { return nil }
-        let matches = SubtitleMatcher.rankedMatches(for: url, subtitles: candidates, preferredLanguage: language)
-        for match in matches.prefix(5) {
-            guard !Task.isCancelled else { return nil }
-            if let parsed = readSubtitle(match.url) { return parsed }
-        }
-        return nil
-    }
-
-    private nonisolated static func readSubtitle(_ url: URL) -> ParsedSubtitle? {
-        guard let cues = try? MediaLibrary.secureRead(from: url, operation: { try SubtitleParser.parse(url: url) }) else {
-            return nil
-        }
-        return ParsedSubtitle(url: url, cues: cues)
     }
 
     private func uniqueFolder(named name: String, in directory: URL) -> URL {
@@ -784,63 +983,6 @@ struct LibraryClipboard {
 
     let operation: Operation
     let items: [URL]
-}
-
-@MainActor
-private final class SubtitleMemoryStore {
-    private let fileURL: URL
-    private var readError: Error?
-    private var cache: [String: String]
-
-    init(directory: URL, root: URL) {
-        let fileManager = FileManager.default
-        fileURL = directory.appendingPathComponent("subtitle-matches.plist")
-        let legacyURL = root.appendingPathComponent("subtitle-matches.plist")
-        if fileManager.fileExists(atPath: legacyURL.path),
-           !fileManager.fileExists(atPath: fileURL.path) {
-            try? AppStorageLocation.ensureDirectory(for: fileURL)
-            try? fileManager.moveItem(at: legacyURL, to: fileURL)
-        }
-        do {
-            cache = try PropertyListDecoder().decode([String: String].self, from: Data(contentsOf: fileURL))
-        } catch {
-            cache = [:]
-            if (error as? CocoaError)?.code != .fileReadNoSuchFile { readError = error }
-        }
-    }
-
-    func subtitle(for mediaURL: URL) -> URL? {
-        cache[mediaURL.standardizedFileURL.path].map(URL.init(fileURLWithPath:))
-    }
-
-    func save(subtitle: URL, for mediaURL: URL) throws {
-        var next = cache
-        next[mediaURL.standardizedFileURL.path] = subtitle.standardizedFileURL.path
-        try commit(next)
-    }
-
-    func apply(_ change: LibraryChange) throws {
-        var next: [String: String] = [:]
-        for (key, value) in cache {
-            if let media = change.mapped(key), let subtitle = change.mapped(value) {
-                next[media] = subtitle
-            }
-        }
-        try commit(next)
-    }
-
-    private func commit(_ next: [String: String]) throws {
-        if let readError { throw readError }
-        guard next != cache else { return }
-        try AppStorageLocation.ensureDirectory(for: fileURL)
-        try PropertyListEncoder().encode(next).write(to: fileURL, options: .atomic)
-        cache = next
-    }
-}
-
-private struct ParsedSubtitle: Sendable {
-    let url: URL
-    let cues: [SubtitleCue]
 }
 
 private enum LibraryScanner {

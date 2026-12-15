@@ -5,7 +5,17 @@ import SwiftUI
 final class AppSettings: ObservableObject {
     static let shared = AppSettings()
 
-    @Published var noHistory: Bool { didSet { save(noHistory, for: "audio.noHistory") } }
+    @Published var noHistory: Bool {
+        didSet {
+            save(noHistory, for: "audio.noHistory")
+            if oldValue && !noHistory {
+                primarySize = defaults.object(forKey: "audio.primarySize") as? Double ?? 1
+                secondarySize = defaults.object(forKey: "audio.secondarySize") as? Double ?? 0.9
+            }
+        }
+    }
+    @Published var primarySize: Double { didSet { if !noHistory { save(primarySize, for: "audio.primarySize") } } }
+    @Published var secondarySize: Double { didSet { if !noHistory { save(secondarySize, for: "audio.secondarySize") } } }
     @Published var privateDisplay: Bool { didSet { save(privateDisplay, for: "audio.privateDisplay") } }
     @Published var libraryLock: Bool { didSet { save(libraryLock, for: "audio.libraryLock") } }
     @Published var fadeSeconds: Double { didSet { save(fadeSeconds, for: "audio.fadeSeconds") } }
@@ -34,6 +44,8 @@ final class AppSettings: ObservableObject {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         noHistory = defaults.bool(forKey: "audio.noHistory")
+        primarySize = defaults.object(forKey: "audio.primarySize") as? Double ?? 1
+        secondarySize = defaults.object(forKey: "audio.secondarySize") as? Double ?? 0.9
         privateDisplay = defaults.bool(forKey: "audio.privateDisplay")
         libraryLock = defaults.bool(forKey: "audio.libraryLock")
         fadeSeconds = defaults.double(forKey: "audio.fadeSeconds")
@@ -60,6 +72,13 @@ final class AppSettings: ObservableObject {
         subtitleShadowEnabled = defaults.object(forKey: Keys.subtitleShadowEnabled) as? Bool ?? true
         remotePreviousAction = RemoteCommandAction(rawValue: defaults.string(forKey: Keys.remotePreviousAction) ?? "") ?? .previousTrack
         remoteNextAction = RemoteCommandAction(rawValue: defaults.string(forKey: Keys.remoteNextAction) ?? "") ?? .nextTrack
+    }
+
+    func readingFont(size: CGFloat, secondary: Bool, active: Bool) -> Font {
+        let points = size * (secondary ? secondarySize : primarySize)
+        let weight: Font.Weight = subtitleFontStyle == .bold ? .bold : active && !secondary ? .semibold : .regular
+        if let family = subtitleFont.fontName { return .custom(family, fixedSize: points).weight(weight) }
+        return .system(size: points, weight: weight, design: subtitleFont == .rounded ? .rounded : .default)
     }
 
     func binding(for filter: SearchFilter) -> Binding<Bool> {
@@ -208,14 +227,6 @@ enum SubtitleLanguage: String, CaseIterable, Identifiable {
         }
     }
 
-    var filenameHints: [String] {
-        switch self {
-        case .chinese: ["zh", "zh-cn", "chs", "sc", "cn", "中文", "简体"]
-        case .english: ["en", "eng", "english"]
-        case .japanese: ["ja", "jp", "jpn", "japanese", "日本語", "日文"]
-        case .auto: []
-        }
-    }
 }
 
 enum SubtitleSpeechLanguage: String, CaseIterable, Identifiable {

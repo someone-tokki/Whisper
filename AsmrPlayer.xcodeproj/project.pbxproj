@@ -13,11 +13,13 @@
 		A10000000000000000000004 /* PlayerState.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000014 /* PlayerState.swift */; };
 		A10000000000000000000005 /* SubtitleCue.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000015 /* SubtitleCue.swift */; };
 		63419092305DE90B430738C2 /* SpokenTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 011A5FAAE2F9C815D94D571A /* SpokenTimeline.swift */; };
+		FFDBF996EC3E18E0DFECC9DA /* SubtitleTracks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FF0CC4B2827A04ADD3031C6 /* SubtitleTracks.swift */; };
 		C2634D07C067AF93C1507D73 /* VoiceWork.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9CBB6D31F6D01F3B08556A2 /* VoiceWork.swift */; };
 		A10000000000000000000006 /* SubtitleParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000016 /* SubtitleParser.swift */; };
 		A10000000000000000000007 /* MediaLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000017 /* MediaLibrary.swift */; };
 		A79AA1E91156C49701192A2B /* StereoExchange.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58C5BC656ABAE1C14685CD6D /* StereoExchange.swift */; };
 		E4300D2B094079A81F970794 /* ListeningStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 254F3402A1CE9E1925657146 /* ListeningStore.swift */; };
+		3ACACA6288AC1A6BFDE6A4C3 /* CaptionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A3A1D1CCD612359D0BF5C3A /* CaptionStore.swift */; };
 		B9C12CF50CC2C17C3613B218 /* LibrarySnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87E443FD5976DF7E052AA226 /* LibrarySnapshot.swift */; };
 		A10000000000000000000008 /* PlayerControlsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000018 /* PlayerControlsView.swift */; };
 		A10000000000000000000009 /* SubtitleOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000019 /* SubtitleOverlayView.swift */; };
@@ -30,6 +32,7 @@
 		00F42391E35D55818F4CFFE6 /* PrivacyControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43CBF9B73DCC3FD3054B698C /* PrivacyControls.swift */; };
 		65144A348CFF82EFD58D0BDE /* ClipCollection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9DA770C22017F2D10C07A9E1 /* ClipCollection.swift */; };
 		9881B433B39D705C58884F7D /* SpokenPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 432BF9FE2CAB1E3906C5A7FA /* SpokenPlayer.swift */; };
+		27D209F1B11B48D12A161DB1 /* CaptionPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 018AEC04BE2E871C0EAF269E /* CaptionPanel.swift */; };
 		A4EBDFE592254A1C1BDCB950 /* WorkShelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEA0DCDD4E9D861E33A837EF /* WorkShelf.swift */; };
 		A10000000000000000000032 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000038 /* SettingsView.swift */; };
 		A10000000000000000000033 /* LibraryItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000039 /* LibraryItem.swift */; };
@@ -79,11 +82,13 @@
 		A10000000000000000000014 /* PlayerState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerState.swift; sourceTree = "<group>"; };
 		A10000000000000000000015 /* SubtitleCue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubtitleCue.swift; sourceTree = "<group>"; };
 		011A5FAAE2F9C815D94D571A /* SpokenTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpokenTimeline.swift; sourceTree = "<group>"; };
+		7FF0CC4B2827A04ADD3031C6 /* SubtitleTracks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubtitleTracks.swift; sourceTree = "<group>"; };
 		C9CBB6D31F6D01F3B08556A2 /* VoiceWork.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceWork.swift; sourceTree = "<group>"; };
 		A10000000000000000000016 /* SubtitleParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubtitleParser.swift; sourceTree = "<group>"; };
 		A10000000000000000000017 /* MediaLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaLibrary.swift; sourceTree = "<group>"; };
 		58C5BC656ABAE1C14685CD6D /* StereoExchange.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StereoExchange.swift; sourceTree = "<group>"; };
 		254F3402A1CE9E1925657146 /* ListeningStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListeningStore.swift; sourceTree = "<group>"; };
+		8A3A1D1CCD612359D0BF5C3A /* CaptionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptionStore.swift; sourceTree = "<group>"; };
 		87E443FD5976DF7E052AA226 /* LibrarySnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarySnapshot.swift; sourceTree = "<group>"; };
 		A10000000000000000000018 /* PlayerControlsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerControlsView.swift; sourceTree = "<group>"; };
 		A10000000000000000000019 /* SubtitleOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubtitleOverlayView.swift; sourceTree = "<group>"; };
@@ -96,6 +101,7 @@
 		43CBF9B73DCC3FD3054B698C /* PrivacyControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivacyControls.swift; sourceTree = "<group>"; };
 		9DA770C22017F2D10C07A9E1 /* ClipCollection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipCollection.swift; sourceTree = "<group>"; };
 		432BF9FE2CAB1E3906C5A7FA /* SpokenPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpokenPlayer.swift; sourceTree = "<group>"; };
+		018AEC04BE2E871C0EAF269E /* CaptionPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptionPanel.swift; sourceTree = "<group>"; };
 		DEA0DCDD4E9D861E33A837EF /* WorkShelf.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkShelf.swift; sourceTree = "<group>"; };
 		A10000000000000000000038 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		A10000000000000000000039 /* LibraryItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryItem.swift; sourceTree = "<group>"; };
@@ -200,6 +206,7 @@
 				A10000000000000000000014 /* PlayerState.swift */,
 				A10000000000000000000015 /* SubtitleCue.swift */,
 				011A5FAAE2F9C815D94D571A /* SpokenTimeline.swift */,
+				7FF0CC4B2827A04ADD3031C6 /* SubtitleTracks.swift */,
 				C9CBB6D31F6D01F3B08556A2 /* VoiceWork.swift */,
 				A10000000000000000000039 /* LibraryItem.swift */,
 				A1000000000000000000003E /* AppTab.swift */,
@@ -215,6 +222,7 @@
 				A10000000000000000000017 /* MediaLibrary.swift */,
 				58C5BC656ABAE1C14685CD6D /* StereoExchange.swift */,
 				254F3402A1CE9E1925657146 /* ListeningStore.swift */,
+				8A3A1D1CCD612359D0BF5C3A /* CaptionStore.swift */,
 				87E443FD5976DF7E052AA226 /* LibrarySnapshot.swift */,
 				A10000000000000000000016 /* SubtitleParser.swift */,
 				A10000000000000000000042 /* SubtitleMatcher.swift */,
@@ -249,6 +257,7 @@
 				43CBF9B73DCC3FD3054B698C /* PrivacyControls.swift */,
 				9DA770C22017F2D10C07A9E1 /* ClipCollection.swift */,
 				432BF9FE2CAB1E3906C5A7FA /* SpokenPlayer.swift */,
+				018AEC04BE2E871C0EAF269E /* CaptionPanel.swift */,
 				DEA0DCDD4E9D861E33A837EF /* WorkShelf.swift */,
 				A1000000000000000000004C /* PlaylistView.swift */,
 				A10000000000000000000038 /* SettingsView.swift */,
@@ -381,11 +390,13 @@
 				A10000000000000000000004 /* PlayerState.swift in Sources */,
 				A10000000000000000000005 /* SubtitleCue.swift in Sources */,
 				63419092305DE90B430738C2 /* SpokenTimeline.swift in Sources */,
+				FFDBF996EC3E18E0DFECC9DA /* SubtitleTracks.swift in Sources */,
 				C2634D07C067AF93C1507D73 /* VoiceWork.swift in Sources */,
 				A10000000000000000000006 /* SubtitleParser.swift in Sources */,
 				A10000000000000000000007 /* MediaLibrary.swift in Sources */,
 				A79AA1E91156C49701192A2B /* StereoExchange.swift in Sources */,
 				E4300D2B094079A81F970794 /* ListeningStore.swift in Sources */,
+				3ACACA6288AC1A6BFDE6A4C3 /* CaptionStore.swift in Sources */,
 				B9C12CF50CC2C17C3613B218 /* LibrarySnapshot.swift in Sources */,
 				A10000000000000000000008 /* PlayerControlsView.swift in Sources */,
 				A10000000000000000000009 /* SubtitleOverlayView.swift in Sources */,
@@ -398,6 +409,7 @@
 				00F42391E35D55818F4CFFE6 /* PrivacyControls.swift in Sources */,
 				65144A348CFF82EFD58D0BDE /* ClipCollection.swift in Sources */,
 				9881B433B39D705C58884F7D /* SpokenPlayer.swift in Sources */,
+				27D209F1B11B48D12A161DB1 /* CaptionPanel.swift in Sources */,
 				A4EBDFE592254A1C1BDCB950 /* WorkShelf.swift in Sources */,
 				A10000000000000000000032 /* SettingsView.swift in Sources */,
 				A10000000000000000000033 /* LibraryItem.swift in Sources */,

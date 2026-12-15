@@ -227,6 +227,8 @@ private struct PlaybackSettingsView: View {
 }
 
 private struct SubtitleSettingsView: View {
+    @EnvironmentObject private var library: LibraryViewModel
+    @State private var confirmReset = false
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var player: PlayerViewModel
 
@@ -267,6 +269,14 @@ private struct SubtitleSettingsView: View {
 
                 Toggle("文字轮廓", isOn: $settings.subtitleOutlineEnabled)
                 Toggle("文字阴影", isOn: $settings.subtitleShadowEnabled)
+            }
+            Section {
+                Button("清除字幕偏好", role: .destructive) { confirmReset = true }
+                    .disabled(settings.noHistory)
+                    .confirmationDialog("清除字幕偏好", isPresented: $confirmReset) {
+                        Button("清除字幕偏好", role: .destructive) { library.resetCaptionPreferences() }
+                        Button("取消", role: .cancel) {}
+                    } message: { Text("将清除音轨关联、作品语言、字幕编码和校时记录，保留字幕文件与收藏。") }
             }
         }
         .navigationTitle("字幕")

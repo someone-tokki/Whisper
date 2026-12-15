@@ -46,10 +46,15 @@ struct BedtimeView: View {
                     quiet
                 } else {
                     Form {
-                        if player.state.remainingSleepTime != nil || player.sleepBoundary != nil {
+                        if player.state.sleepTimer.isActive {
                             Section {
                                 status
-                                Button("进入暗屏") { dark = true }
+                                if player.state.isSleepTimerRunning {
+                                    Button("暂停睡眠定时") { player.pauseSleepTimer() }
+                                } else if player.state.isSleepTimerPaused {
+                                    Button("继续睡眠定时") { player.resumeSleepTimer() }
+                                }
+                                if player.state.remainingSleepTime != nil { extendButton }
                                 Button("取消定时", role: .destructive) { player.stopSleep() }
                             }
                         }
@@ -57,13 +62,13 @@ struct BedtimeView: View {
                             Stepper(L10n.minuteCount(minutes), value: $minutes, in: 5...180, step: 5)
                             Button("开始定时") {
                                 player.setSleepTimer(duration: Double(minutes) * 60)
-                                start()
                             }.accessibilityIdentifier("sleep.start")
-                            Button("本轨结束暂停") { player.stopAt(.track); start() }
+                            Button("本轨结束暂停") { player.stopAt(.track) }
                             if let file = player.state.sourceURL, library.workTrack(for: file)?.1 != nil {
-                                Button("正篇结束暂停") { player.stopAt(.work); start() }
+                                Button("正篇结束暂停") { player.stopAt(.work) }
                             }
-                        } footer: { Text("按轨或按作品停止会暂停循环。正篇结束后不播放特典。") }
+                        } header: { Text("停止条件") }
+                          footer: { Text("按轨或按作品停止会暂停循环。正篇结束后不播放特典。") }
                         Section {
                             Picker("音量渐弱", selection: $settings.fadeSeconds) {
                                 Text("关闭").tag(0.0)
@@ -72,10 +77,14 @@ struct BedtimeView: View {
                                 }
                             }.pickerStyle(.segmented)
                         } header: { Text("音量渐弱") }
+                        Section {
+                            Button("进入暗屏") { dark = true }
+                                .accessibilityIdentifier("sleep.dark")
+                        }
                     }
                 }
             }
-            .navigationTitle(dark ? "" : L10n.string("睡前"))
+            .navigationTitle(dark ? "" : L10n.string("睡眠定时"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -89,17 +98,12 @@ struct BedtimeView: View {
         }.preferredColorScheme(dark ? .dark : nil)
     }
 
-    private func start() {
-        if !player.state.isPlaying { player.play() }
-        dark = true
+    private var status: some View {
+        Text(player.state.sleepTimer.status).monospacedDigit()
     }
 
-    @ViewBuilder private var status: some View {
-        if let seconds = player.state.remainingSleepTime {
-            Text(MediaMetadataFormatter.time(seconds)).monospacedDigit()
-        } else if player.sleepBoundary == .work { Text("正篇结束暂停") }
-        else if player.sleepBoundary == .track { Text("本轨结束暂停") }
-        else { Text("定时已结束") }
+    private var extendButton: some View {
+        Button("再听 5 分钟") { player.extendSleep() }.accessibilityIdentifier("sleep.extend")
     }
 
     private var quiet: some View {
@@ -112,11 +116,12 @@ struct BedtimeView: View {
                     .background(.white.opacity(0.1), in: Circle())
             }.accessibilityLabel(player.state.playPauseLabel)
             Spacer(minLength: 4)
-            if player.state.remainingSleepTime != nil || player.sleepBoundary != nil {
-                Button("再听 5 分钟") { player.extendSleep() }
+            if player.state.remainingSleepTime != nil {
+                extendButton
                     .frame(maxWidth: .infinity, minHeight: 50).background(.white.opacity(0.09), in: Capsule())
-                    .accessibilityIdentifier("sleep.extend")
-                Button("取消定时") { player.stopSleep(); dark = false }.frame(minHeight: 44)
+            }
+            if player.state.sleepTimer.isActive {
+                Button("取消定时") { player.stopSleep() }.frame(minHeight: 44)
             }
         }.padding(.horizontal, 28).padding(.bottom)
             .frame(maxWidth: .infinity, maxHeight: .infinity)

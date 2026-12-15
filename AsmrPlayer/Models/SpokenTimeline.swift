@@ -21,8 +21,10 @@ struct ListeningPoint {
     let file: URL
     let position: TimeInterval
     let queue: PlaybackQueue
-    let playing: Bool
-    let subtitle: URL?
+    var playing: Bool
+    var captions: LoadedCaptions
+    let options: CaptionPreference
+    let hidden: URL?
 }
 
 struct ClipRange {
@@ -32,32 +34,23 @@ struct ClipRange {
 }
 
 enum SpokenTimeline {
-    static func combine(_ first: [SubtitleCue], _ second: [SubtitleCue], offset: Double) -> [SubtitleCue] {
-        guard !second.isEmpty else { return first }
-        var rows = first
-        var lower = 0
-        for extra in second {
-            let start = max(0, extra.start - offset), end = extra.end - offset
-            guard end > start else { continue }
-            while lower < first.count && first[lower].end <= start { lower += 1 }
-            var best = 0.0, match: Int?
-            var i = lower
-            while i < first.count, first[i].start < end {
-                let overlap = min(end, first[i].end) - max(start, first[i].start)
-                if overlap > best { best = overlap; match = i }
-                i += 1
-            }
-            if let match {
-                let base = rows[match]
-                if base.text != extra.text {
-                    rows[match] = SubtitleCue(index: base.index, start: base.start, end: base.end,
-                                              text: base.text + "\n" + extra.text)
-                }
-            } else {
-                rows.append(.init(index: rows.count + 1, start: start, end: end, text: extra.text))
-            }
+    // Source cues always retain file time. Downstream controls take media time only.
+    static func aligned(_ raw: [SubtitleCue], lead: Double, secondary: Bool = false,
+                        ignoreFileLead: Bool = false, duration: Double = .infinity) -> [SubtitleCue] {
+        raw.compactMap { cue in
+            let delta = lead + (ignoreFileLead ? 0 : cue.fileLead)
+            var row = cue
+            row.start = max(0, cue.start - delta)
+            row.end = min(duration, cue.end - delta)
+            row.secondary = secondary
+            guard row.end > row.start else { return nil }
+            return row
         }
-        return rows.sorted { $0.start < $1.start }
+    }
+
+    static func together(_ first: [SubtitleCue], _ second: [SubtitleCue]) -> [SubtitleCue] {
+        guard !second.isEmpty else { return first }
+        return (first + second).sorted { $0.start < $1.start }
     }
 
     static func destination(_ cues: [SubtitleCue], now: Double, forward: Bool) -> SubtitleCue? {
@@ -72,13 +65,73 @@ struct TranscriptHit: Identifiable, Sendable {
     var id: UUID { cue.id }
 }
 
+struct TranscriptPartner: Identifiable, Sendable {
+    let url: URL
+    let cue: SubtitleCue
+    let start: Double
+    var id: UUID { cue.id }
+    var text: String { cue.text }
+}
+
 actor TranscriptIndex {
-    private var entries: [URL: (Date, Int64, [SubtitleCue])] = [:]
+    private struct Document {
+        let date: Date
+        let size: Int64
+        let encoding: SubtitleEncoding
+        let rows: [SubtitleCue]
+        let cursor: SubtitleCursor
+    }
+    private var entries: [URL: Document] = [:]
     private var generation = 0
+
+    private func document(_ file: LibraryItem, prefs: CaptionPreferences) -> Document {
+        let encoding = prefs.encoding(for: file.url)
+        if let cached = entries[file.url], cached.date == file.modifiedAt,
+           cached.size == file.fileSize, cached.encoding == encoding { return cached }
+        let rows = (try? SubtitleParser.parse(url: file.url, encoding: encoding.stringEncoding)) ?? []
+        let result = Document(date: file.modifiedAt, size: file.fileSize, encoding: encoding,
+                              rows: rows, cursor: SubtitleCursor(rows))
+        if rows.count < 10_000 && !Task.isCancelled {
+            if entries.count >= 64, let first = entries.keys.first { entries.removeValue(forKey: first) }
+            entries[file.url] = result
+        }
+        return result
+    }
+
+    // Lazy result enrichment. Seek by the maximum end prefix, then visit overlapping intervals only.
+    func partners(_ hit: TranscriptHit, media: URL, catalog: CaptionCatalog,
+                  prefs: CaptionPreferences, selected: [URL] = [], limit: Int = 6) async -> [TranscriptPartner] {
+        let version = generation
+        let target = prefs.mediaCue(hit, media: media, primary: selected.first)
+        guard let target else { return [] }
+        let language = prefs.language(catalog.sources[hit.file] ?? CaptionSource(hit.file))
+        let choices = prefs.candidates(media, catalog: catalog)
+        let peers = choices.filter { $0.url != hit.file && prefs.language($0) != language }
+        let pinned = selected.filter { file in file != hit.file && choices.contains { $0.url == file } }
+        let sources = pinned.isEmpty ? peers.map(\.url) : pinned
+        var output = [TranscriptPartner]()
+        for url in sources {
+            await Task.yield()
+            guard version == generation, !Task.isCancelled else { return [] }
+            guard let file = catalog.scripts[url] else { continue }
+            let doc = document(file, prefs: prefs)
+            let delta = prefs.offset(media, url, primary: selected.first) +
+                (prefs.ignoresLead(media, url) ? 0 : doc.rows.first?.fileLead ?? 0)
+            var cursor = doc.cursor
+            let overlap = cursor.overlaps(start: target.start + delta, end: target.end + delta,
+                                          in: doc.rows, limit: limit - output.count)
+            for row in overlap {
+                output.append(TranscriptPartner(url: url, cue: row, start: max(0, row.start - delta)))
+            }
+            if output.count >= limit { break }
+        }
+        return output
+    }
 
     func clear() { entries.removeAll(); generation += 1 }
 
-    func query(_ text: String, files: [LibraryItem], limit: Int = 100) async -> [TranscriptHit] {
+    func query(_ text: String, files: [LibraryItem], limit: Int = 100, language: CaptionLanguage? = nil,
+               catalog: CaptionCatalog = CaptionCatalog(), prefs: CaptionPreferences = CaptionPreferences()) async -> [TranscriptHit] {
         let terms = LibrarySnapshot.normalize(text).split(separator: " ")
         guard !terms.isEmpty else { return [] }
         let version = generation
@@ -86,14 +139,11 @@ actor TranscriptIndex {
         for file in files where file.kind == .subtitle {
             await Task.yield()
             guard !Task.isCancelled, version == generation else { return [] }
-            let rows: [SubtitleCue]
-            if let cached = entries[file.url], cached.0 == file.modifiedAt, cached.1 == file.fileSize {
-                rows = cached.2
-            } else {
-                rows = (try? SubtitleParser.parse(url: file.url)) ?? []
-                if entries.count >= 64, let first = entries.keys.first { entries.removeValue(forKey: first) }
-                if rows.count < 10_000 { entries[file.url] = (file.modifiedAt, file.fileSize, rows) }
+            if let language {
+                let tag = prefs.language(catalog.sources[file.url] ?? CaptionSource(file.url))
+                if tag != language && !(language == .chinese && tag.isChinese) { continue }
             }
+            let rows = document(file, prefs: prefs).rows
             for (i, cue) in rows.enumerated() {
                 if Task.isCancelled { return [] }
                 let line = LibrarySnapshot.normalize(cue.text)

@@ -93,9 +93,59 @@ struct LibrarySnapshot: Sendable {
 }
 
 enum WorkIdentity {
+    struct Location: Sendable {
+        let directory: URL
+        let directoryCode: String?
+        let code: String?
+
+        func containing(_ file: URL) -> Self {
+            Self(directory: directory, directoryCode: directoryCode,
+                 code: WorkIdentity.uniqueCode(file.lastPathComponent) ?? directoryCode)
+        }
+
+        func pathInsideWork(_ file: URL) -> String {
+            file.standardizedFileURL.pathComponents.dropFirst(directory.pathComponents.count).joined(separator: "/")
+        }
+
+        func workID(inferredCode: String?) -> String {
+            guard let code = code ?? inferredCode, code != directoryCode else { return directory.path }
+            return directory.appendingPathComponent(".work-\(code)").path
+        }
+    }
+
+    private static let release = try! NSRegularExpression(pattern: #"(?i)RJ[0-9]{5,10}(?![0-9])"#)
+
     static func code(_ path: String) -> String? {
-        guard let match = path.range(of: #"(?i)RJ[0-9]{5,10}(?![0-9])"#, options: .regularExpression, range: nil, locale: nil) else { return nil }
-        return String(path[match]).uppercased()
+        guard path.localizedCaseInsensitiveContains("RJ"),
+              let match = release.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)) else { return nil }
+        return (path as NSString).substring(with: match.range).uppercased()
+    }
+
+    private static func uniqueCode(_ name: String) -> String? {
+        guard name.localizedCaseInsensitiveContains("RJ") else { return nil }
+        let codes = Set(release.matches(in: name, range: NSRange(name.startIndex..., in: name)).map {
+            (name as NSString).substring(with: $0.range).uppercased()
+        })
+        return codes.count == 1 ? codes.first : nil
+    }
+
+    static func directory(of file: URL, within root: URL? = nil) -> Location {
+        let parents = file.standardizedFileURL.deletingLastPathComponent().pathComponents
+        let rootParts = root?.standardizedFileURL.pathComponents
+        let boundary = rootParts.flatMap { parents.starts(with: $0) ? $0.count : nil } ?? 1
+        for i in parents.indices.dropFirst(max(1, boundary - 1)).reversed() {
+            if let code = uniqueCode(parents[i]) {
+                let directory = URL(fileURLWithPath: NSString.path(withComponents: Array(parents.prefix(i + 1))), isDirectory: true)
+                return Location(directory: directory, directoryCode: code, code: code)
+            }
+        }
+        let folder = base(file.standardizedFileURL)
+        let directory = folder.pathComponents.count < boundary ? (root?.standardizedFileURL ?? folder) : folder
+        return Location(directory: directory, directoryCode: nil, code: nil)
+    }
+
+    static func location(of file: URL, within root: URL? = nil) -> Location {
+        directory(of: file, within: root).containing(file)
     }
 
     static func variant(_ path: String) -> [String: String] {
@@ -113,21 +163,84 @@ enum WorkIdentity {
         return result
     }
 
-    static func conflict(_ a: URL, _ b: URL) -> Bool {
-        if let left = code(a.path), let right = code(b.path), left != right { return true }
-        let other = variant(b.path)
-        return variant(a.path).contains { key, value in other[key].map { $0 != value } ?? false }
-    }
-
     static func base(_ url: URL) -> URL {
         var folder = url.deletingLastPathComponent()
         let possible = MediaLibrary.mediaExtensions.union(MediaLibrary.subtitleExtensions)
             .union(["media","audio","subtitles","subtitle","subs","sub","音声","字幕","翻译","音频","中文","日本語","zh","ja","en","tracks","images","イラスト","插画","cover","特典","おまけ","bonus","free talk","フリートーク"])
         while folder.pathComponents.count > 1 {
             let name = folder.lastPathComponent.lowercased()
-            if !possible.contains(name) && variant(name).isEmpty { break }
+            if !possible.contains(name) && variant(name).isEmpty && CaptionLanguage.tag(name) == nil { break }
             folder.deleteLastPathComponent()
         }
         return folder
+    }
+}
+
+struct WorkAttribution: Sendable {
+    let locations: [URL: WorkIdentity.Location]
+    let workIDs: [URL: String]
+    let legacyAliases: [String: String]
+
+    init(index: LibrarySnapshot, notes: ListeningNotes) {
+        var directories: [URL: WorkIdentity.Location] = [:]
+        var locations: [URL: WorkIdentity.Location] = [:]
+        var codes: [URL: Set<String>] = [:]
+        let items = index.items.filter {
+            $0.isPlayable || $0.isLoadableSubtitle || $0.kind == .image ||
+            ["work.json", "metadata.json"].contains($0.url.lastPathComponent.lowercased())
+        }
+        for item in items {
+            if Task.isCancelled { break }
+            let folder = item.url.deletingLastPathComponent()
+            let directory = directories[folder] ?? WorkIdentity.directory(of: item.url, within: index.root)
+            directories[folder] = directory
+            let location = directory.containing(item.url)
+            locations[item.url] = location
+            if item.isPlayable, let code = location.code { codes[location.directory, default: []].insert(code) }
+        }
+
+        var inferred: [URL: String] = [:]
+        var legacy: [String: Set<String>] = [:]
+        for item in items {
+            if Task.isCancelled { break }
+            guard let location = locations[item.url] else { continue }
+            let candidates = codes[location.directory] ?? []
+            if location.code == nil, candidates.count > 1, !item.isPlayable { continue }
+            let id = location.workID(inferredCode: candidates.count == 1 ? candidates.first : nil)
+            inferred[item.url] = id
+            if item.isPlayable {
+                let relative = item.url.pathComponents.dropFirst(index.root.pathComponents.count).joined(separator: "/")
+                let base = WorkIdentity.base(item.url).path
+                let fallback = base.hasPrefix(index.root.path + "/") ? base : index.root.path
+                // Both historical indexes could use an RJ found above the actual release.
+                for old in Set([WorkIdentity.code(relative) ?? fallback, WorkIdentity.code(item.url.path) ?? fallback]) {
+                    legacy[old, default: []].insert(id)
+                }
+            }
+        }
+        let currentIDs = Set(inferred.values)
+        let aliases = legacy.reduce(into: [String: String]()) { result, entry in
+            if !currentIDs.contains(entry.key), entry.value.count == 1, let id = entry.value.first {
+                result[entry.key] = id
+            }
+        }
+        self.locations = locations
+        self.legacyAliases = aliases
+        self.workIDs = items.reduce(into: inferred) { result, item in
+            if let override = notes.members[item.url.path] { result[item.url] = aliases[override] ?? override }
+        }
+    }
+
+    static func migrating<Value: Equatable>(_ values: [String: Value], aliases: [String: String]) -> [String: Value] {
+        var updated = values
+        for (target, entries) in Dictionary(grouping: aliases, by: \.value) {
+            let originalKeys = entries.map(\.key).filter { values[$0] != nil }
+            guard let key = originalKeys.first, let value = values[key],
+                  originalKeys.allSatisfy({ values[$0] == value }),
+                  values[target] == nil || values[target] == value else { continue }
+            updated[target] = value
+            for key in originalKeys { updated[key] = nil }
+        }
+        return updated
     }
 }

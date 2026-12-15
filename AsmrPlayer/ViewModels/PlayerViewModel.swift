@@ -8,12 +8,19 @@ import UIKit
 @MainActor
 final class PlayerViewModel: ObservableObject {
     @Published private(set) var state = PlayerState()
-    private(set) var subtitles: [SubtitleCue] = [] {
-        didSet { subtitleCursor = SubtitleCursor(subtitles) }
-    }
     weak var library: LibraryViewModel?
-    private var primaryCues: [SubtitleCue] = []
-    private var secondaryCues: [SubtitleCue] = []
+    private(set) var primaryCues: [SubtitleCue] = []
+    private(set) var secondaryCues: [SubtitleCue] = []
+    private(set) var primaryRows: [SubtitleCue] = []
+    private(set) var secondaryRows: [SubtitleCue] = []
+    @Published private(set) var subtitles: [SubtitleCue] = []
+    private var secondaryCursor = SubtitleCursor()
+    @Published private(set) var activePrimary: [SubtitleCue] = []
+    @Published private(set) var activeSecondary: [SubtitleCue] = []
+    @Published private(set) var hiddenCaption: URL?
+    private var sessionFileLeads: [URL: Bool] = [:]
+    var secondaryURL: URL? { captionOptions.second.map(URL.init(fileURLWithPath:)) }
+    var currentLine: SubtitleCue? { activePrimary.first ?? activeSecondary.first }
     @Published private(set) var captionOptions = CaptionPreference()
     @Published private(set) var listenBack: ListeningPoint?
     @Published private(set) var clipRange: ClipRange?
@@ -54,8 +61,7 @@ final class PlayerViewModel: ObservableObject {
     private var itemStatusObservation: NSKeyValueObservation?
     private var itemDurationObservation: NSKeyValueObservation?
     private var timeControlStatusObservation: NSKeyValueObservation?
-    @Published private(set) var sleepBoundary: SleepBoundary?
-    private var isAdvancing = false
+    var sleepBoundary: SleepBoundary? { state.sleepTimer.boundary }
     private var fade: Float = 1
     private var sleepIsPrivate = false
     private var sleepTimerTask: Task<Void, Never>?
@@ -103,6 +109,11 @@ final class PlayerViewModel: ObservableObject {
             if enabled {
                 self.sleepIsPrivate = true
                 if let index = self.library?.transcripts { Task { await index.clear() } }
+            } else {
+                self.state.subtitlesEnabled = self.settings.subtitlesEnabled
+                self.listenBack = nil
+                self.refreshActiveSubtitle()
+                if let index = self.library?.transcripts { Task { await index.clear() } }
             }
         }.store(in: &settingsObservers)
     }
@@ -116,7 +127,8 @@ final class PlayerViewModel: ObservableObject {
         swapTask?.cancel()
     }
 
-    func openMedia(url: URL, queue: PlaybackQueue? = nil, autoplay: Bool = false, expandVideo: Bool = false, start: Double? = nil, keepReturn: Bool = false) {
+    func openMedia(url: URL, queue: PlaybackQueue? = nil, autoplay: Bool = false, expandVideo: Bool = false,
+                   start: Double? = nil, keepReturn: Bool = false, followingSleepPlan: Bool = false) {
         stopPreview(resume: false)
         errorMessage = nil
         savePlaybackProgress(force: true)
@@ -126,10 +138,7 @@ final class PlayerViewModel: ObservableObject {
         initialPlayback = start != nil && autoplay
         clipRange = nil
         lastLineTarget = nil
-        primaryCues = []
-        secondaryCues = []
-        state.subtitleOffset = 0
-        captionOptions = CaptionPreference()
+        clearCaptions()
         statusMessage = nil
         interruptedItem = nil
         let previousState = state
@@ -142,7 +151,9 @@ final class PlayerViewModel: ObservableObject {
         clearItemObservers()
         player.pause()
         player.replaceCurrentItem(with: item)
-        state.playbackQueue.select(assetURL)
+        if !followingSleepPlan || state.playbackQueue.items.contains(where: { $0.standardizedFileURL == assetURL.standardizedFileURL }) {
+            state.playbackQueue.select(assetURL)
+        }
         player.volume = state.volume * fade
         state.sourceURL = assetURL
         state.title = MediaLibrary.displayName(for: assetURL)
@@ -165,7 +176,7 @@ final class PlayerViewModel: ObservableObject {
         addPeriodicObserver(token: durationToken)
         subtitleAutoloadHandler?(assetURL)
         if expandVideo && state.isVideo { videoExpansionRequest = durationToken }
-        if !isAdvancing && sleepBoundary != nil { stopSleep() }
+        if !followingSleepPlan && sleepBoundary != nil { stopSleep() }
         if swapRequested && autoplay { configureAudioSession(activate: true) }
         applySwap()
         if autoplay && start == nil {
@@ -176,7 +187,7 @@ final class PlayerViewModel: ObservableObject {
     @discardableResult
     func openSubtitle(url: URL, reportsErrors: Bool = true) -> Bool {
         do {
-            let cues = try MediaLibrary.secureRead(from: url) { try SubtitleParser.parse(url: url) }
+            let cues = try SubtitleParser.parse(url: url, encoding: library?.captionPreferences.encoding(for: url).stringEncoding)
             installSubtitles(cues, from: url, automatic: false)
             return true
         } catch {
@@ -187,18 +198,103 @@ final class PlayerViewModel: ObservableObject {
         }
     }
 
-    func installSubtitles(_ cues: [SubtitleCue], from url: URL, automatic: Bool) {
+    func clearCaptions() {
         stopSubtitleSpeech()
-        primaryCues = cues
+        sessionFileLeads.removeAll()
+        primaryCues = []
         secondaryCues = []
-        captionOptions = library?.notes.captions?[state.sourceURL?.path ?? ""]?[url.path] ?? CaptionPreference()
-        state.subtitleOffset = captionOptions.offset
-        subtitles = cues
-        state.subtitleURL = url
-        if let second = captionOptions.second { setSecondary(URL(fileURLWithPath: second), save: false) }
-        refreshActiveSubtitle()
+        hiddenCaption = nil
+        captionOptions = CaptionPreference()
+        statusMessage = nil
+        state.subtitleURL = nil
+        state.subtitleOffset = 0
+        rebuildCaptions()
+    }
+
+    func installSubtitles(_ cues: [SubtitleCue], from url: URL, automatic: Bool) {
+        installPair(url, cues, nil, [], automatic: automatic)
+    }
+
+    func installPair(_ first: URL, _ cues: [SubtitleCue], _ second: URL?, _ other: [SubtitleCue], automatic: Bool,
+                     firstOffset: Double? = nil) {
+        if !automatic { library?.cancelCaptionLoad() }
+        if automatic { sessionFileLeads.removeAll() }
+        stopSubtitleSpeech()
+        hiddenCaption = nil
+        primaryCues = cues
+        secondaryCues = other
+        let prefs = library?.captionPreferences
+        let media = state.sourceURL
+        let url = first
+        let offset = firstOffset ?? media.flatMap { prefs?.offset($0, first) } ?? 0
+        var secondOffset = 0.0
+        if let media, let second {
+            secondOffset = firstOffset != nil && second == secondaryURL ? captionOptions.secondOffset :
+                prefs?.offset(media, second, primary: first) ?? 0
+        }
+        captionOptions = CaptionPreference(offset: offset, second: second?.path, secondOffset: secondOffset)
+        state.subtitleOffset = offset
+        state.subtitleURL = first
+        rebuildCaptions()
         let key = automatic ? "自动匹配字幕：%@" : "已加载字幕：%@"
         statusMessage = L10n.format(key, url.lastPathComponent)
+    }
+
+    func ignoresFileLead(_ file: URL?) -> Bool {
+        guard let file, let media = state.sourceURL else { return false }
+        if let enabled = sessionFileLeads[file] { return !enabled }
+        return library?.captionPreferences.ignoresLead(media, file) == true
+    }
+
+    func useSessionFileLead(_ file: URL, enabled: Bool) {
+        sessionFileLeads[file] = enabled
+        rebuildCaptions()
+    }
+
+    func updateCaptionText(_ rows: [SubtitleCue], for file: URL) {
+        if file == state.subtitleURL {
+            stopSubtitleSpeech()
+            primaryCues = rows
+        } else if file == secondaryURL {
+            secondaryCues = rows
+        } else { return }
+        if listenBack?.captions.first == file { listenBack?.captions.primary = rows }
+        if listenBack?.captions.second == file { listenBack?.captions.secondary = rows }
+        rebuildCaptions()
+    }
+
+    func rebuildCaptions() {
+        let duration = state.hasKnownDuration ? state.duration : .infinity
+        primaryRows = hiddenCaption != nil && hiddenCaption == state.subtitleURL ? [] :
+            SpokenTimeline.aligned(primaryCues, lead: state.subtitleOffset,
+                                   ignoreFileLead: ignoresFileLead(state.subtitleURL), duration: duration)
+        secondaryRows = hiddenCaption != nil && hiddenCaption == secondaryURL ? [] :
+            SpokenTimeline.aligned(secondaryCues, lead: captionOptions.secondOffset, secondary: true,
+                                   ignoreFileLead: ignoresFileLead(secondaryURL), duration: duration)
+        subtitleCursor = SubtitleCursor(primaryRows)
+        secondaryCursor = SubtitleCursor(secondaryRows)
+        subtitles = SpokenTimeline.together(primaryRows, secondaryRows)
+        lastLineTarget = nil
+        refreshActiveSubtitle()
+    }
+
+    func toggleCaptionVisibility(_ url: URL) {
+        hiddenCaption = hiddenCaption == url ? nil : url
+        if hiddenCaption == state.subtitleURL { stopSubtitleSpeech() }
+        rebuildCaptions()
+    }
+
+    func swapCaptions(save: Bool = true) {
+        guard let old = state.subtitleURL, let other = secondaryURL else { return }
+        stopSubtitleSpeech()
+        swap(&primaryCues, &secondaryCues)
+        state.subtitleURL = other
+        captionOptions.second = old.path
+        let first = state.subtitleOffset
+        state.subtitleOffset = captionOptions.secondOffset
+        captionOptions.secondOffset = first
+        rebuildCaptions()
+        if save { persistCaptions(pin: true) }
     }
 
     func togglePlay() {
@@ -253,6 +349,7 @@ final class PlayerViewModel: ObservableObject {
         pendingRestoreURL = nil
         stopSubtitleSpeech()
         state.currentTime = target
+        refreshActiveSubtitle()
         if !automatic && !restarting { recordSleep(.action) }
         if !restarting { didHandleCurrentItemEnd = false }
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
@@ -324,22 +421,26 @@ final class PlayerViewModel: ObservableObject {
             queue.source = change.mappedURL(folder).map(PlaybackQueueSource.folder) ?? .none
         }
         state.playbackQueue = queue
-        if let subtitle = state.subtitleURL {
-            state.subtitleURL = change.mappedURL(subtitle)
-            if state.subtitleURL == nil {
-                stopSubtitleSpeech()
-                state.activeSubtitle = nil
-                subtitles = []
-                statusMessage = nil
-            }
+        if case .workEnd(let tracks) = state.sleepTimer {
+            state.sleepTimer = .workEnd(tracks.compactMap(change.mappedURL))
         }
+        if let subtitle = state.subtitleURL, change.includes(subtitle.path) {
+            if let target = change.mappedURL(subtitle) { state.subtitleURL = target }
+            else { clearCaptions(); statusMessage = nil }
+        }
+        if let second = secondaryURL, change.includes(second.path) {
+            if let target = change.mappedURL(second) { captionOptions.second = target.path }
+            else { setSecondary(nil, save: false) }
+        }
+        hiddenCaption = hiddenCaption.flatMap(change.mappedURL)
         guard let old = state.sourceURL, change.includes(old.standardizedFileURL.path) else { return }
         let resume = state.isPlaying
         // The old record was flushed before the file operation. Never save to it again.
         state.sourceURL = nil
         if let url = change.mappedURL(old) {
-            openMedia(url: url, queue: queue, autoplay: resume)
+            openMedia(url: url, queue: queue, autoplay: resume, followingSleepPlan: sleepBoundary != nil)
         } else {
+            if sleepBoundary != nil { stopSleep() }
             playbackRequested = false
             stopSubtitleSpeech()
             player.pause()
@@ -356,8 +457,7 @@ final class PlayerViewModel: ObservableObject {
             clipRange = nil
             listenBack = nil
             nextClips = []
-            primaryCues = []
-            secondaryCues = []
+            clearCaptions()
             state.title = L10n.string("未选择音频")
             state.isPlaying = false
             state.playbackPhase = .idle
@@ -422,13 +522,13 @@ final class PlayerViewModel: ObservableObject {
 
     func toggleSubtitlesEnabled() {
         state.subtitlesEnabled.toggle()
-        settings.subtitlesEnabled = state.subtitlesEnabled
+        if !settings.noHistory { settings.subtitlesEnabled = state.subtitlesEnabled }
         refreshActiveSubtitle()
     }
 
     func setSubtitlesEnabled(_ isEnabled: Bool) {
         state.subtitlesEnabled = isEnabled
-        settings.subtitlesEnabled = isEnabled
+        if !settings.noHistory { settings.subtitlesEnabled = isEnabled }
         refreshActiveSubtitle()
     }
 
@@ -443,46 +543,35 @@ final class PlayerViewModel: ObservableObject {
     func nudgeSubtitle(_ delta: TimeInterval) {
         state.subtitleOffset += delta
         persistCaptions()
-        refreshActiveSubtitle()
+        rebuildCaptions()
     }
 
     func resetSubtitleOffset() {
-        state.subtitleOffset = 0
-        persistCaptions()
-        refreshActiveSubtitle()
+        nudgeSubtitle(-state.subtitleOffset)
     }
 
     func setSleepTimer(duration: TimeInterval?) {
-        sleepTimerTask?.cancel()
-        sleepTimerTask = nil
-
-        sleepBoundary = nil
-        setFade(1)
-        guard let duration, duration > 0 else {
-            state.sleepTimerDuration = nil
-            state.sleepTimerPausedRemaining = nil
-            state.sleepTimerEnd = nil
-            return
-        }
-
+        stopSleep()
+        guard let duration, duration.isFinite, duration > 0 else { return }
         sleepIsPrivate = settings.noHistory
         recordSleep(.start)
-        state.sleepTimerDuration = duration
-        startSleepTimer(remaining: duration)
+        state.sleepTimer = .countdown(until: Date().addingTimeInterval(duration))
+        runSleepCountdown()
     }
 
     func pauseSleepTimer() {
-        guard let remaining = state.remainingSleepTime else { return }
+        guard state.isSleepTimerRunning, let remaining = state.remainingSleepTime else { return }
+        guard remaining > 0 else { finishSleep(); return }
         sleepTimerTask?.cancel()
         sleepTimerTask = nil
-        state.sleepTimerEnd = nil
-        state.sleepTimerPausedRemaining = max(remaining, 1)
+        state.sleepTimer = .paused(remaining)
         setFade(1)
     }
 
     func resumeSleepTimer() {
-        guard let remaining = state.sleepTimerPausedRemaining, remaining > 0 else { return }
-        startSleepTimer(remaining: remaining)
+        guard case .paused(let remaining) = state.sleepTimer, remaining > 0 else { return }
+        state.sleepTimer = .countdown(until: Date().addingTimeInterval(remaining))
+        runSleepCountdown()
     }
 
     func toggleSleepTimer(duration: TimeInterval) {
@@ -495,28 +584,20 @@ final class PlayerViewModel: ObservableObject {
         }
     }
 
-    private func startSleepTimer(remaining: TimeInterval) {
+    private func runSleepCountdown() {
         sleepTimerTask?.cancel()
-        sleepTimerTask = nil
-        state.sleepTimerPausedRemaining = nil
-        state.sleepTimerEnd = Date().addingTimeInterval(remaining)
         sleepTimerTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled else { return }
                 guard let self else { return }
-                guard let remaining = self.state.remainingSleepTime else {
+                guard self.state.isSleepTimerRunning, let remaining = self.state.remainingSleepTime else {
                     self.sleepTimerTask = nil
                     return
                 }
                 self.refreshFade()
                 if remaining <= 0 {
-                    self.recordSleep(.stop)
-                    self.pause()
-                    self.setFade(1)
-                    self.state.sleepTimerDuration = nil
-                    self.state.sleepTimerEnd = nil
-                    self.sleepTimerTask = nil
+                    self.finishSleep()
                     return
                 }
                 self.objectWillChange.send()
@@ -651,9 +732,7 @@ final class PlayerViewModel: ObservableObject {
         guard previewURL == nil, activeDurationToken == token, playbackRequested,
               pendingSeek == nil, !didHandleCurrentItemEnd else { return }
         if state.isSleepTimerRunning && (state.remainingSleepTime ?? 1) <= 0 {
-            recordSleep(.stop)
-            pause()
-            stopSleep()
+            finishSleep()
             return
         }
         if let range = clipRange {
@@ -674,18 +753,12 @@ final class PlayerViewModel: ObservableObject {
             progressStore.save(position: state.duration, duration: state.duration, for: url, completed: true)
             flushProgress()
         }
-        if let boundary = sleepBoundary {
-            let queue = state.playbackQueue
-            if boundary == .work, let current = queue.currentIndex,
-               let next = queue.items.dropFirst(current + 1).first(where: { FileManager.default.fileExists(atPath: $0.path) }) {
-                isAdvancing = true
-                openMedia(url: next, queue: queue, autoplay: true)
-                isAdvancing = false
+        if sleepBoundary != nil {
+            if let next = nextSleepTrack {
+                openMedia(url: next, autoplay: true, followingSleepPlan: true)
             } else {
                 state.currentTime = state.duration
-                recordSleep(.stop)
-                pause()
-                stopSleep()
+                finishSleep()
             }
             return
         }
@@ -808,6 +881,7 @@ final class PlayerViewModel: ObservableObject {
               activeDurationToken == durationToken,
               durationTracker.accept(candidate, for: durationToken) else { return }
         state.duration = durationTracker.duration
+        if !primaryCues.isEmpty { rebuildCaptions() }
         if let pending = pendingRestoreURL {
             pendingRestoreURL = nil
             if let position = initialPosition {
@@ -823,16 +897,22 @@ final class PlayerViewModel: ObservableObject {
         updateNowPlaying()
     }
 
+    func syncCaptionsOnResume() {
+        guard state.sourceURL != nil, pendingSeek == nil, previewURL == nil else { return }
+        let time = player.currentTime().seconds
+        if time.isFinite && time >= 0 { state.currentTime = time }
+        refreshActiveSubtitle()
+    }
+
     private func refreshActiveSubtitle() {
-        guard state.subtitlesEnabled else {
-            if state.activeSubtitle != nil { state.activeSubtitle = nil }
-            if lastSpokenSubtitleID != nil { stopSubtitleSpeech() }
-            return
-        }
-        let subtitleTime = state.currentTime + state.subtitleOffset
-        let active = subtitleCursor.cue(at: subtitleTime, in: subtitles)
-        if state.activeSubtitle?.id != active?.id { state.activeSubtitle = active }
-        speakActiveSubtitleIfNeeded()
+        let now = state.currentTime
+        let first = state.subtitlesEnabled ? subtitleCursor.active(at: now, in: primaryRows) : []
+        let second = state.subtitlesEnabled ? secondaryCursor.active(at: now, in: secondaryRows) : []
+        if activePrimary != first { activePrimary = first }
+        if activeSecondary != second { activeSecondary = second }
+        if state.activeSubtitle != first.first { state.activeSubtitle = first.first }
+        if state.subtitlesEnabled { speakActiveSubtitleIfNeeded() }
+        else if lastSpokenSubtitleID != nil { stopSubtitleSpeech() }
     }
 
     private func speakActiveSubtitleIfNeeded() {
@@ -934,8 +1014,9 @@ final class PlayerViewModel: ObservableObject {
             return
         }
 
-        let cacheKey = (workArtworkKey ?? VideoMetadataStore.cacheKey(url)) as NSString
-        if let cached = artworkCache.object(forKey: cacheKey) {
+        let coverKey = workArtworkKey.map { "cover|\($0)" as NSString }
+        let trackKey = "embedded|\(VideoMetadataStore.cacheKey(url))" as NSString
+        if let cached = artworkCache.object(forKey: coverKey ?? trackKey) {
             artwork = cached
             updateNowPlaying()
             return
@@ -943,14 +1024,19 @@ final class PlayerViewModel: ObservableObject {
 
         artworkLoadTask = Task { [weak self] in
             var image: UIImage?
+            var cacheKey = trackKey
             if let cover {
                 let thumbnail = await Task.detached(priority: .utility) {
                     MediaLibrary.artwork(cover, pixels: 1000)
                 }.value
                 guard !Task.isCancelled else { return }
                 image = thumbnail.map(UIImage.init(cgImage:))
+                if image != nil, let coverKey { cacheKey = coverKey }
             }
-            if image == nil { image = await Self.embeddedArtworkData(for: url).flatMap(UIImage.init(data:)) }
+            if image == nil {
+                if let cached = self?.artworkCache.object(forKey: trackKey) { image = cached }
+                else { image = await Self.embeddedArtworkData(for: url).flatMap(UIImage.init(data:)) }
+            }
             guard !Task.isCancelled, let self, activeArtworkURL == url else { return }
             artwork = image
             if let image {
@@ -1005,40 +1091,49 @@ final class PlayerViewModel: ObservableObject {
 }
 
 extension PlayerViewModel {
-    private func persistCaptions() {
-        guard !settings.noHistory, let file = state.sourceURL, let sub = state.subtitleURL else { return }
+    private func persistCaptions(pin: Bool = false) {
         captionOptions.offset = state.subtitleOffset
-        library?.editNotes { notes in
-            if notes.captions == nil { notes.captions = [:] }
-            notes.captions?[file.path, default: [:]][sub.path] = captionOptions
-        }
+        library?.saveCaptionSettings(pin: pin)
     }
 
     func setSecondary(_ url: URL?, save: Bool = true) {
-        if let url {
-            guard url != state.subtitleURL, let rows = try? SubtitleParser.parse(url: url) else {
-                if save { errorMessage = L10n.string("请另选有时间码的字幕") }
-                return
-            }
-            secondaryCues = rows
-        } else { secondaryCues = [] }
-        if captionOptions.second != url?.path { captionOptions.secondOffset = 0 }
-        captionOptions.second = url?.path
-        adjustSecondary(0, save: save)
+        guard let url else { replaceSecondary(nil, cues: [], save: save); return }
+        let encoding = library?.captionPreferences.encoding(for: url)
+        guard state.subtitleURL != nil, url != state.subtitleURL,
+              let rows = try? SubtitleParser.parse(url: url, encoding: encoding?.stringEncoding) else {
+            if save { errorMessage = L10n.string("请另选有时间码的字幕") }
+            return
+        }
+        replaceSecondary(url, cues: rows, save: save)
     }
 
-    func adjustSecondary(_ delay: Double, save: Bool = true) {
+    func replaceSecondary(_ url: URL?, cues: [SubtitleCue], save: Bool = true) {
+        if save { library?.cancelCaptionLoad() }
+        if hiddenCaption == secondaryURL { hiddenCaption = nil }
+        secondaryCues = cues
+        captionOptions.second = url?.path
+        if let url, let media = state.sourceURL {
+            captionOptions.secondOffset = library?.captionPreferences.offset(media, url, primary: state.subtitleURL) ?? 0
+        } else { captionOptions.secondOffset = 0 }
+        rebuildCaptions()
+        if save { persistCaptions(pin: true) }
+    }
+
+    func adjustSecondary(_ delay: Double) {
+        guard secondaryURL != nil else { return }
         captionOptions.secondOffset += delay
-        subtitles = SpokenTimeline.combine(primaryCues, secondaryCues, offset: captionOptions.secondOffset)
-        if save { persistCaptions() }
-        refreshActiveSubtitle()
+        rebuildCaptions()
+        persistCaptions()
     }
 
     private func rememberListening() {
         guard listenBack == nil, let file = state.sourceURL else { return }
         savePlaybackProgress(force: true)
         listenBack = ListeningPoint(file: file, position: state.currentTime, queue: state.playbackQueue,
-                                    playing: state.isPlaying, subtitle: state.subtitleURL)
+                                    playing: state.isPlaying,
+                                    captions: LoadedCaptions(first: state.subtitleURL, second: secondaryURL,
+                                                             primary: primaryCues, secondary: secondaryCues),
+                                    options: captionOptions, hidden: hiddenCaption)
     }
 
     func goBackToListening() {
@@ -1058,9 +1153,17 @@ extension PlayerViewModel {
         } else {
             openMedia(url: point.file, queue: point.queue, autoplay: point.playing, start: point.position)
         }
-        if let original = point.subtitle, original != state.subtitleURL, FileManager.default.fileExists(atPath: original.path) {
-            library?.importSubtitle(from: original, player: self, remember: false)
-        }
+        library?.cancelCaptionLoad()
+        let pair = point.captions
+        if let first = pair.first, FileManager.default.fileExists(atPath: first.path) {
+            let second = pair.second.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+            installPair(first, pair.primary, second, second == nil ? [] : pair.secondary, automatic: false)
+            state.subtitleOffset = point.options.offset
+            captionOptions.offset = point.options.offset
+            captionOptions.secondOffset = point.options.secondOffset
+            hiddenCaption = point.hidden
+            rebuildCaptions()
+        } else { clearCaptions() }
     }
 
     func continueListeningHere() {
@@ -1070,11 +1173,11 @@ extension PlayerViewModel {
     }
 
     func jumpLine(forward: Bool) {
-        var now = state.currentTime + state.subtitleOffset
+        var now = state.currentTime
         if !forward, let active = state.activeSubtitle, active.contains(now) { now = active.start }
         // A quick second tap in the pre-roll should move past the line just selected.
         if let target = lastLineTarget, now >= target - 0.35, now < target + 0.08 { now = target }
-        if let line = SpokenTimeline.destination(subtitles, now: now, forward: forward) {
+        if let line = SpokenTimeline.destination(primaryRows.isEmpty ? secondaryRows : primaryRows, now: now, forward: forward) {
             listen(line)
         }
     }
@@ -1083,18 +1186,54 @@ extension PlayerViewModel {
         guard state.hasKnownDuration else { return }
         rememberListening()
         clearClip()
-        let start = max(0, cue.start - state.subtitleOffset - 0.3)
-        if repeating { setRange(start, min(state.duration, (end ?? cue).end - state.subtitleOffset), loop: true) }
+        let start = max(0, cue.start - 0.3)
+        if repeating { setRange(start, min(state.duration, (end ?? cue).end), loop: true) }
         seek(to: start)
         lastLineTarget = cue.start
         play()
     }
 
+    func lookupPreferences(for media: URL) -> CaptionPreferences {
+        var prefs = library?.captionPreferences ?? CaptionPreferences()
+        if media == state.sourceURL {
+            if let first = state.subtitleURL { prefs.setOffset(state.subtitleOffset, media: media, file: first) }
+            if let second = secondaryURL { prefs.setOffset(captionOptions.secondOffset, media: media, file: second) }
+            for (file, enabled) in sessionFileLeads {
+                if enabled { prefs.ignoreLead[media.path]?.remove(file.path) }
+                else { prefs.ignoreLead[media.path, default: []].insert(file.path) }
+            }
+        }
+        return prefs
+    }
+
     func listenToHit(_ hit: TranscriptHit, media: URL, queue: PlaybackQueue) {
-        rememberListening()
-        let offset = library?.notes.captions?[media.path]?[hit.file.path]?.offset ?? 0
-        openMedia(url: media, queue: queue, autoplay: true, start: max(0,hit.cue.start - offset - 0.3), keepReturn: true)
-        library?.importSubtitle(from: hit.file, player: self, remember: false)
+        guard FileManager.default.fileExists(atPath: hit.file.path), FileManager.default.fileExists(atPath: media.path) else {
+            errorMessage = L10n.string("文件已失效，请重新选择。")
+            return
+        }
+        let same = media == state.sourceURL
+        let prefs = lookupPreferences(for: media)
+        let lib = library
+        let selected = lookupCaptions(for: media, prefs: prefs)
+        let primary = selected.first
+        let duration = same && state.hasKnownDuration ? state.duration : .infinity
+        guard let row = prefs.mediaCue(hit, media: media, primary: primary, duration: duration) else { return }
+        if same {
+            listen(row)
+        } else {
+            rememberListening()
+            openMedia(url: media, queue: queue, autoplay: true, start: max(0, row.start - 0.3), keepReturn: true)
+        }
+        if !selected.contains(hit.file) || (!same && lib?.captionCatalog.conflicts(media, hit.file) == true) {
+            lib?.chooseCaption(hit.file, secondary: false,
+                               sessionOffset: prefs.offset(media, hit.file, primary: primary))
+        }
+    }
+
+    func lookupCaptions(for media: URL, prefs: CaptionPreferences) -> [URL] {
+        if media == state.sourceURL { return [state.subtitleURL, secondaryURL].compactMap { $0 } }
+        guard let catalog = library?.captionCatalog else { return [] }
+        return prefs.selection(media: media, catalog: catalog, global: settings.preferredSubtitleLanguage)
     }
 
     private func setRange(_ start: Double, _ end: Double, loop: Bool) {
@@ -1130,27 +1269,46 @@ extension PlayerViewModel {
 }
 
 extension PlayerViewModel {
-    func stopSleep() { setSleepTimer(duration: nil) }
+    func stopSleep() {
+        sleepTimerTask?.cancel()
+        sleepTimerTask = nil
+        state.sleepTimer = .off
+        setFade(1)
+    }
+
+    private func finishSleep() {
+        recordSleep(.stop)
+        listenBack?.playing = false
+        pause()
+        stopSleep()
+    }
 
     func stopAt(_ boundary: SleepBoundary) {
         guard let file = state.sourceURL else { return }
+        let timer: SleepTimer
+        switch boundary {
+        case .track: timer = .trackEnd
+        case .work:
+            guard let edition = library?.workTrack(for: file)?.1 else { return }
+            timer = .workEnd(edition.tracks)
+        }
         stopSleep()
         clearClip()
-        sleepBoundary = boundary
+        state.sleepTimer = timer
         sleepIsPrivate = settings.noHistory
-        if boundary == .work, let (work, edition) = library?.workTrack(for: file) {
-            state.playbackQueue = PlaybackQueue(source: .work(work.id), items: edition?.tracks ?? [file], currentURL: file)
-        }
         recordSleep(.start)
     }
 
     func extendSleep() {
-        let value = (state.remainingSleepTime ?? ((state.remainingPlaybackTime ?? 0) / Double(state.playbackRate))) + 300
-        sleepBoundary = nil
-        state.sleepTimerDuration = value
-        setFade(1)
-        startSleepTimer(remaining: value)
+        guard let remaining = state.remainingSleepTime, remaining > 0 else { return }
+        state.sleepTimer = state.sleepTimer.extended(by: 300)
+        refreshFade()
         recordSleep(.action)
+    }
+
+    private var nextSleepTrack: URL? {
+        guard let file = state.sourceURL else { return nil }
+        return state.sleepTimer.followingTracks(after: file).first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     private func setFade(_ value: Float) {
@@ -1165,8 +1323,7 @@ extension PlayerViewModel {
         let remaining: Double
         if state.isSleepTimerRunning, let value = state.remainingSleepTime {
             remaining = value
-        } else if let boundary = sleepBoundary, let value = state.remainingPlaybackTime,
-                  boundary == .track || state.playbackQueue.currentIndex == state.playbackQueue.items.indices.last {
+        } else if sleepBoundary != nil, let value = state.remainingPlaybackTime, nextSleepTrack == nil {
             remaining = value / Double(state.playbackRate)
         } else { setFade(1); return }
         setFade(Float(max(0, min(1, remaining / settings.fadeSeconds))))
@@ -1174,7 +1331,7 @@ extension PlayerViewModel {
 
     private func recordSleep(_ kind: SleepPosition.Kind) {
         guard !settings.noHistory, !sleepIsPrivate, let file = state.sourceURL, let library,
-              kind == .start || sleepBoundary != nil || state.remainingSleepTime != nil else { return }
+              kind == .start || state.sleepTimer.isActive else { return }
         let pair = library.workTrack(for: file)
         library.editNotes { notes in
             var rows = kind == .start ? [] : (notes.sleep ?? [])

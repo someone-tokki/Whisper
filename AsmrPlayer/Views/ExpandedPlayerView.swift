@@ -3,15 +3,19 @@ import UIKit
 
 struct ExpandedPlayerView: View {
     @EnvironmentObject private var player: PlayerViewModel
+    @State private var showSleepTimer = false
     let close: () -> Void
     let contentProgress: CGFloat
 
     var body: some View {
-        if player.state.isVideo {
-            FullscreenVideoPlayerView(close: close, contentProgress: contentProgress)
-        } else {
-            SpokenPlayer(close: close, progress: contentProgress)
+        Group {
+            if player.state.isVideo {
+                FullscreenVideoPlayerView(close: close, contentProgress: contentProgress, showSleepTimer: $showSleepTimer)
+            } else {
+                SpokenPlayer(close: close, progress: contentProgress, openSleepTimer: { showSleepTimer = true })
+            }
         }
+        .fullScreenCover(isPresented: $showSleepTimer) { BedtimeView() }
     }
 }
 
@@ -21,6 +25,7 @@ private struct FullscreenVideoPlayerView: View {
     @EnvironmentObject private var settings: AppSettings
     let close: () -> Void
     let contentProgress: CGFloat
+    @Binding var showSleepTimer: Bool
     @State private var showControls = true
     @State private var showMoreControls = false
     @State private var showSubtitleTools = false
@@ -140,6 +145,9 @@ private struct FullscreenVideoPlayerView: View {
         .onChange(of: showMoreControls) { _, newValue in
             newValue ? cancelControlsAutoHide() : scheduleControlsAutoHide()
         }
+        .onChange(of: showSleepTimer) { _, newValue in
+            newValue ? cancelControlsAutoHide() : scheduleControlsAutoHide()
+        }
         .onChange(of: player.state.isPlaying) { _, _ in
             scheduleControlsAutoHide()
         }
@@ -235,6 +243,12 @@ private struct FullscreenVideoPlayerView: View {
                 .truncationMode(.middle)
                 .frame(maxWidth: .infinity)
                 .allowsHitTesting(false)
+
+            overlayButton(player.state.sleepTimer.isActive ? "moon.fill" : "moon", isLandscape: isLandscape) {
+                showSleepTimer = true
+            }
+            .accessibilityLabel("睡眠定时")
+            .accessibilityIdentifier("video.sleep")
 
             Menu {
                 Section("画面比例") {
@@ -773,7 +787,8 @@ private struct FullscreenVideoPlayerView: View {
             scheduleLockedControlsAutoHide()
             return
         }
-        guard settings.autoHideVideoControls, player.state.isPlaying, showControls, !showMoreControls, !showSubtitleTools else { return }
+        guard settings.autoHideVideoControls, player.state.isPlaying, showControls,
+              !showMoreControls, !showSubtitleTools, !showSleepTimer else { return }
         let token = controlsAutoHideToken
         hideControlsTask = Task {
             try? await Task.sleep(for: .seconds(3))
@@ -781,7 +796,8 @@ private struct FullscreenVideoPlayerView: View {
             await MainActor.run {
                 guard !Task.isCancelled else { return }
                 guard controlsAutoHideToken == token else { return }
-                guard player.state.isPlaying, !isInterfaceLocked, !showMoreControls, !showSubtitleTools else { return }
+                guard player.state.isPlaying, !isInterfaceLocked, !showMoreControls,
+                      !showSubtitleTools, !showSleepTimer else { return }
                 withAnimation(.easeInOut(duration: 0.24)) {
                     showControls = false
                 }

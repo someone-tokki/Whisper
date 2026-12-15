@@ -1,5 +1,37 @@
 import Foundation
 
+enum SubtitleEncoding: String, CaseIterable, Codable, Sendable {
+    case automatic, gb18030, big5, shiftJIS, utf8, windowsCP1252, isoLatin1
+
+    var title: String {
+        switch self {
+        case .automatic: L10n.string("自动识别")
+        case .gb18030: "GBK / GB18030"
+        case .big5: "Big5"
+        case .shiftJIS: "Shift-JIS"
+        case .utf8: "UTF-8"
+        case .windowsCP1252: "Windows-1252"
+        case .isoLatin1: "ISO-8859-1"
+        }
+    }
+
+    var stringEncoding: String.Encoding? {
+        switch self {
+        case .automatic: nil
+        case .gb18030: Self.encoding(.GB_18030_2000)
+        case .big5: Self.encoding(.big5)
+        case .shiftJIS: .shiftJIS
+        case .utf8: .utf8
+        case .windowsCP1252: .windowsCP1252
+        case .isoLatin1: .isoLatin1
+        }
+    }
+
+    private static func encoding(_ value: CFStringEncodings) -> String.Encoding {
+        String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(value.rawValue)))
+    }
+}
+
 enum SubtitleParser {
     enum ParserError: Error, LocalizedError {
         case unsupportedEncoding
@@ -15,12 +47,13 @@ enum SubtitleParser {
         }
     }
 
-    static func parse(url: URL) throws -> [SubtitleCue] {
-        let data = try Data(contentsOf: url)
-        let text = decode(data: data)
-        guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+    static func parse(url: URL, encoding: String.Encoding? = nil) throws -> [SubtitleCue] {
+        let data = try MediaLibrary.secureRead(from: url) { try Data(contentsOf: url) }
+        guard var text = decode(data, encoding: encoding) else {
             throw ParserError.unsupportedEncoding
         }
+        if text.first == "\u{feff}" { text.removeFirst() }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ParserError.empty }
 
         let ext = url.pathExtension.lowercased()
         let cues: [SubtitleCue]
@@ -42,53 +75,135 @@ enum SubtitleParser {
         let sorted = cues.sorted { $0.start < $1.start }
         guard !sorted.isEmpty else { throw ParserError.empty }
         return sorted.enumerated().map { offset, cue in
-            SubtitleCue(index: offset + 1, start: cue.start, end: cue.end, text: cue.text)
+            var row = cue
+            row.index = offset + 1
+            return row
         }
     }
 
-    private static func decode(data: Data) -> String? {
-        if let text = String(data: data, encoding: .utf8) {
-            return text.removingUTF8BOM()
+    private static func decode(_ data: Data, encoding: String.Encoding?) -> String? {
+        if let encoding = encoding ?? unicodeEncoding(data) {
+            return String(data: data, encoding: encoding)
         }
-        let encodings: [String.Encoding] = [.utf16, .utf16LittleEndian, .utf16BigEndian, .isoLatin1, .windowsCP1252]
-        for encoding in encodings {
-            if let text = String(data: data, encoding: encoding) {
-                return text.removingUTF8BOM()
-            }
+        if let utf8 = String(data: data, encoding: .utf8) { return utf8 }
+
+        // GBK bytes can be entirely valid Shift-JIS half-width kana. A successful
+        // conversion alone doesn't distinguish those from Chinese or Latin text.
+        let candidates: [SubtitleEncoding] = [.gb18030, .big5, .shiftJIS, .windowsCP1252, .isoLatin1]
+        var text: NSString?
+        var lossy: ObjCBool = false
+        let detected = NSString.stringEncoding(for: data, encodingOptions: [
+            .suggestedEncodingsKey: candidates.compactMap(\.stringEncoding).map { NSNumber(value: $0.rawValue) },
+            .useOnlySuggestedEncodingsKey: true,
+            .allowLossyKey: false
+        ], convertedString: &text, usedLossyConversion: &lossy)
+        guard detected != 0, !lossy.boolValue else { return nil }
+        return text as String?
+    }
+
+    private static func unicodeEncoding(_ data: Data) -> String.Encoding? {
+        if data.starts(with: [0xff, 0xfe, 0, 0]) || data.starts(with: [0, 0, 0xfe, 0xff]) { return .utf32 }
+        if data.starts(with: [0xff, 0xfe]) || data.starts(with: [0xfe, 0xff]) { return .utf16 }
+        if data.starts(with: [0xef, 0xbb, 0xbf]) { return .utf8 }
+
+        // Even BOM-less UTF-16 with ASCII timestamps may pass UTF-8 validation.
+        // Count the zero high bytes of ASCII code units before trying UTF-8.
+        let prefix = data.prefix(512)
+        guard prefix.contains(0) else { return nil }
+        var little = 0, big = 0
+        var bytes = prefix.makeIterator()
+        while let a = bytes.next(), let b = bytes.next() {
+            if b == 0, (1...127).contains(a) { little += 1 }
+            if a == 0, (1...127).contains(b) { big += 1 }
         }
+        if little >= 4, little > big { return .utf16LittleEndian }
+        if big >= 4, big > little { return .utf16BigEndian }
         return nil
     }
 
-    private static func parseSRT(_ source: String) -> [SubtitleCue] {
-        normalizedBlocks(source).compactMap { block in
-            let lines = block.lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-            guard let timeLineIndex = lines.firstIndex(where: { $0.contains("-->") }) else { return nil }
-            let pieces = lines[timeLineIndex].components(separatedBy: "-->")
-            guard pieces.count == 2,
-                  let start = parseTimestamp(pieces[0]),
-                  let end = parseTimestamp(pieces[1]),
-                  end > start else {
-                return nil
-            }
+    private static let lang = try! NSRegularExpression(pattern: #"(?i)<lang\s+([a-z-]+)>"#)
+    private static let offset = try! NSRegularExpression(pattern: #"(?i)\[offset:\s*([+-]?\d+)\s*\]"#)
 
-            let text = lines.dropFirst(timeLineIndex + 1)
-                .map(cleanSubtitleMarkup)
-                .joined(separator: "\n")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { return nil }
-            return SubtitleCue(index: 0, start: start, end: end, text: text)
-        }
+    static func languageHints(_ text: String) -> Set<CaptionLanguage> {
+        let matches = lang.matches(in: text, range: NSRange(text.startIndex..., in: text))
+        return Set(matches.compactMap { CaptionLanguage.tag((text as NSString).substring(with: $0.range(at: 1))) })
+    }
+
+    static func languageHints(inPrefix data: Data) -> Set<CaptionLanguage> {
+        // ASCII tags survive a truncated UTF-8 or legacy sequence at the end of
+        // the sample. Wide Unicode files also need the correct byte order.
+        if let encoding = unicodeEncoding(data), encoding != .utf8,
+           let text = String(data: data, encoding: encoding) { return languageHints(text) }
+        return languageHints(String(decoding: data, as: UTF8.self))
+    }
+
+    private static func parseSRT(_ source: String) -> [SubtitleCue] {
+        parseTimedText(source, webVTT: false)
     }
 
     private static func parseWebVTT(_ source: String) -> [SubtitleCue] {
-        let stripped = source
-            .replacingOccurrences(of: "WEBVTT", with: "")
-            .replacingOccurrences(of: "\u{feff}", with: "")
-        return parseSRT(stripped)
+        parseTimedText(source, webVTT: true)
+    }
+
+    private static func parseTimedText(_ source: String, webVTT: Bool) -> [SubtitleCue] {
+        var result: [SubtitleCue] = []
+        var times: (start: Double, end: Double)?
+        var content: [String] = []
+        var notes = false
+
+        func finishCue() {
+            if let times {
+                let text = content.map(cleanSubtitleMarkup).joined(separator: "\n")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty {
+                    let languages = content.reduce(into: Set<CaptionLanguage>()) { hints, line in
+                        if line.contains("<") { hints.formUnion(languageHints(line)) }
+                    }
+                    result.append(SubtitleCue(index: 0, start: times.start, end: times.end, text: text, languages: languages))
+                }
+            }
+            times = nil
+            content.removeAll(keepingCapacity: true)
+        }
+
+        for line in source.lines {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty {
+                finishCue()
+                notes = false
+            } else if notes {
+                continue
+            } else if webVTT, times == nil,
+                      ["NOTE", "STYLE", "REGION"].contains(String(trimmed.prefix(while: { !$0.isWhitespace }))) {
+                notes = true
+            } else if let next = timing(trimmed) {
+                // Some SRT files omit the blank line before the next numbered cue.
+                if !webVTT, content.count > 1, let last = content.last,
+                   Int(last.trimmingCharacters(in: .whitespaces)) != nil {
+                    content.removeLast()
+                }
+                finishCue()
+                times = next
+            } else if times != nil {
+                content.append(line)
+            }
+        }
+        finishCue()
+        return result
+    }
+
+    private static func timing(_ line: String) -> (start: Double, end: Double)? {
+        guard line.contains("-->") else { return nil }
+        let pieces = line.components(separatedBy: "-->")
+        guard pieces.count == 2,
+              let start = parseTimestamp(pieces[0]), let end = parseTimestamp(pieces[1]), end > start else { return nil }
+        return (start, end)
     }
 
     private static func parseLRC(_ source: String) -> [SubtitleCue] {
-        let timestampPattern = #"\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]"#
+        let match = offset.firstMatch(in: source, range: NSRange(source.startIndex..., in: source))
+        let milliseconds = match.flatMap { Int((source as NSString).substring(with: $0.range(at: 1))) } ?? 0
+        let timestampPattern = #"\[(\d{1,5}):(\d{2})(?:[.:](\d{1,3}))?\]"#
         guard let regex = try? NSRegularExpression(pattern: timestampPattern) else { return [] }
         var timedLines: [(TimeInterval, String)] = []
 
@@ -100,7 +215,6 @@ enum SubtitleParser {
             let textRangeStart = matches.last.map { $0.range.location + $0.range.length } ?? 0
             let text = nsLine.substring(from: textRangeStart)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { continue }
 
             for match in matches {
                 guard let minute = number(in: nsLine, range: match.range(at: 1)),
@@ -116,10 +230,14 @@ enum SubtitleParser {
 
         let byStart = Dictionary(grouping: timedLines, by: { $0.0 })
         let times = byStart.keys.sorted()
-        return times.enumerated().map { index, start in
-            let end = index + 1 < times.count ? times[index + 1] : start + 4
-            let text = byStart[start, default: []].map { $0.1 }.joined(separator: "\n")
-            return SubtitleCue(index: 0, start: start, end: end, text: text)
+        return times.enumerated().compactMap { index, start in
+            let text = byStart[start, default: []].map { $0.1 }.filter { !$0.isEmpty }.joined(separator: "\n")
+            guard !text.isEmpty else { return nil }
+            let next = index + 1 < times.count ? times[index + 1] : nil
+            let explicit = next.map { t in byStart[t, default: []].allSatisfy { $0.1.isEmpty } } ?? false
+            let end = explicit ? (next ?? start + 4) : min(next ?? start + 4, start + 12)
+            return SubtitleCue(index: 0, start: start, end: end, text: text,
+                               fileLead: Double(milliseconds) / 1000, inferredEnd: !explicit)
         }
     }
 
@@ -143,13 +261,6 @@ enum SubtitleParser {
             guard !text.isEmpty else { return nil }
             return SubtitleCue(index: 0, start: start, end: end, text: text)
         }
-    }
-
-    private static func normalizedBlocks(_ source: String) -> [String] {
-        source
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
-            .components(separatedBy: "\n\n")
     }
 
     private static func parseTimestamp(_ raw: String) -> TimeInterval? {
@@ -176,7 +287,8 @@ enum SubtitleParser {
 
         let minutes = Double(pieces.dropLast().last ?? "0") ?? 0
         let hours = pieces.count >= 3 ? Double(pieces.dropLast(2).last ?? "0") ?? 0 : 0
-        return hours * 3600 + minutes * 60 + seconds + fraction
+        let value = hours * 3600 + minutes * 60 + seconds + fraction
+        return value.isFinite && value >= 0 ? value : nil
     }
 
     private static func cleanSubtitleMarkup(_ raw: String) -> String {
@@ -204,9 +316,5 @@ private extension String {
         replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
             .components(separatedBy: "\n")
-    }
-
-    func removingUTF8BOM() -> String {
-        replacingOccurrences(of: "\u{feff}", with: "")
     }
 }

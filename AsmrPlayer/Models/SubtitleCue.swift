@@ -1,11 +1,15 @@
 import Foundation
 
 struct SubtitleCue: Identifiable, Equatable {
-    let id = UUID()
-    let index: Int
-    let start: TimeInterval
-    let end: TimeInterval
+    private(set) var id = UUID()
+    var index: Int
+    var start: TimeInterval
+    var end: TimeInterval
     let text: String
+    var fileLead: Double = 0
+    var inferredEnd = false
+    var languages: Set<CaptionLanguage> = []
+    var secondary = false
 
     func contains(_ time: TimeInterval) -> Bool {
         start <= time && time < end
@@ -24,6 +28,28 @@ struct SubtitleCursor {
             end = max(end, $0.end)
             return end
         }
+    }
+
+    mutating func active(at time: TimeInterval, in cues: [SubtitleCue]) -> [SubtitleCue] {
+        guard cue(at: time, in: cues) != nil else { return [] }
+        var result = [SubtitleCue]()
+        var next = index
+        while next < cues.count, cues[next].start <= time {
+            if cues[next].contains(time) { result.append(cues[next]) }
+            next += 1
+        }
+        return result
+    }
+
+    mutating func overlaps(start: Double, end: Double, in cues: [SubtitleCue], limit: Int) -> [SubtitleCue] {
+        _ = cue(at: start, in: cues)
+        var result: [SubtitleCue] = []
+        var i = index
+        while i < cues.count, cues[i].start < end, result.count < limit, !Task.isCancelled {
+            if cues[i].end > start { result.append(cues[i]) }
+            i += 1
+        }
+        return result
     }
 
     mutating func cue(at time: TimeInterval, in cues: [SubtitleCue]) -> SubtitleCue? {
