@@ -7,7 +7,6 @@ struct WorkShelf: View {
 
     var body: some View {
         List {
-            LastNight()
             if library.works.isEmpty {
                 if library.isIndexing { ProgressView() }
                 else { ContentUnavailableView("暂无音声作品", systemImage: "books.vertical") }
@@ -21,7 +20,8 @@ struct WorkShelf: View {
         .navigationTitle("作品")
         .sheet(isPresented: $clips) { ClipCollection() }
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                BedtimeResumeButton()
                 Button { clips = true } label: { Label("片段歌单", systemImage: "bookmark") }
             }
             ToolbarItem(placement: .topBarLeading) {

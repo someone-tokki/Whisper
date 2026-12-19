@@ -268,8 +268,8 @@ struct PlaybackQueue {
 
 enum SleepTimer {
     case off
-    case countdown(until: Date)
-    case paused(TimeInterval)
+    case countdown(until: Date, duration: TimeInterval)
+    case paused(remaining: TimeInterval, duration: TimeInterval)
     case trackEnd
     case workEnd([URL])
 
@@ -286,18 +286,32 @@ enum SleepTimer {
         }
     }
 
-    func remaining(at now: Date = Date()) -> TimeInterval? {
+    var duration: TimeInterval? {
         switch self {
-        case .countdown(let end): max(0, end.timeIntervalSince(now))
-        case .paused(let remaining): remaining
+        case .countdown(_, let duration), .paused(_, let duration): duration
         default: nil
         }
     }
 
+    func remaining(at now: Date = Date()) -> TimeInterval? {
+        switch self {
+        case .countdown(let end, _): max(0, end.timeIntervalSince(now))
+        case .paused(let remaining, _): remaining
+        default: nil
+        }
+    }
+
+    func remainingFraction(at now: Date = Date()) -> Double? {
+        guard let duration, duration > 0, let remaining = remaining(at: now) else { return nil }
+        return min(1, max(0, remaining / duration))
+    }
+
     func extended(by seconds: TimeInterval) -> Self {
         switch self {
-        case .countdown(let end): .countdown(until: end.addingTimeInterval(seconds))
-        case .paused(let remaining): .paused(remaining + seconds)
+        case .countdown(let end, let duration):
+            .countdown(until: end.addingTimeInterval(seconds), duration: duration + seconds)
+        case .paused(let remaining, let duration):
+            .paused(remaining: remaining + seconds, duration: duration + seconds)
         default: self
         }
     }
@@ -312,8 +326,8 @@ enum SleepTimer {
     @MainActor var status: String {
         switch self {
         case .off: L10n.string("未开启")
-        case .countdown: L10n.format("剩余 %@", MediaMetadataFormatter.time(remaining() ?? 0))
-        case .paused(let seconds): L10n.format("已暂停 · %@", MediaMetadataFormatter.time(seconds))
+        case .countdown: L10n.format("剩余 %@", MediaMetadataFormatter.time(ceil(remaining() ?? 0)))
+        case .paused(let seconds, _): L10n.format("已暂停 · %@", MediaMetadataFormatter.time(ceil(seconds)))
         case .trackEnd: L10n.string("本轨结束暂停")
         case .workEnd: L10n.string("正篇结束暂停")
         }

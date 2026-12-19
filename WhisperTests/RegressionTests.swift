@@ -493,6 +493,148 @@ final class RegressionTests: XCTestCase {
         XCTAssertEqual(p.player.rate, 0)
     }
 
+    private func interrupt(_ type: AVAudioSession.InterruptionType,
+                           reason: AVAudioSession.InterruptionReason = .default, resume: Bool = true) {
+        NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: nil, userInfo: [
+            AVAudioSessionInterruptionTypeKey: type.rawValue,
+            AVAudioSessionInterruptionReasonKey: reason.rawValue,
+            AVAudioSessionInterruptionOptionKey: resume ? AVAudioSession.InterruptionOptions.shouldResume.rawValue : UInt(0)
+        ])
+    }
+
+    func testRepeatedInterruptionKeepsOriginalPlayIntent() async throws {
+        let p = makePlayer()
+        defer { p.pause() }
+        p.openMedia(url: try silence(directory(), "Background"), autoplay: true)
+        try await waitUntil { p.state.playbackPhase == .playing }
+        let item = p.player.currentItem
+        p.setRate(1.25)
+        interrupt(.began)
+        try await waitUntil { p.state.playbackPhase == .paused }
+        let pausedAt = p.player.currentTime().seconds
+        interrupt(.began)
+        interrupt(.ended)
+        try await waitUntil { p.state.playbackPhase == .playing && p.player.currentTime().seconds > pausedAt + 0.25 }
+        XCTAssertTrue(item === p.player.currentItem)
+        XCTAssertEqual(p.player.rate, 1.25)
+    }
+
+    func testRouteDisconnectVetoesInterruptionResume() async throws {
+        let p = makePlayer()
+        defer { p.pause() }
+        p.openMedia(url: try silence(directory(), "Headphones"), autoplay: true)
+        try await waitUntil { p.state.playbackPhase == .playing }
+        interrupt(.began, reason: .routeDisconnected)
+        try await waitUntil { p.state.playbackPhase == .paused }
+        interrupt(.ended)
+        try await Task.sleep(for: .milliseconds(180))
+        XCTAssertFalse(p.state.isPlaying)
+        XCTAssertEqual(p.player.rate, 0)
+    }
+
+    func testUnchangedOutputRouteDoesNotStopBackgroundAudio() async throws {
+        let p = makePlayer()
+        defer { p.pause() }
+        p.openMedia(url: try silence(directory(), "Output"), autoplay: true)
+        try await waitUntil { p.state.playbackPhase == .playing }
+        let session = AVAudioSession.sharedInstance()
+        XCTAssertEqual(session.category, .playback)
+        XCTAssertEqual(p.player.audiovisualBackgroundPlaybackPolicy, .continuesIfPossible)
+        let route = session.currentRoute
+        XCTAssertFalse(route.outputs.isEmpty)
+        let before = p.player.currentTime().seconds
+        NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: nil, userInfo: [
+            AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue,
+            AVAudioSessionRouteChangePreviousRouteKey: route
+        ])
+        try await waitUntil { p.player.currentTime().seconds > before + 0.3 }
+        XCTAssertTrue(p.state.isPlaying)
+        p.setBackgroundPlaybackEnabled(false)
+        XCTAssertEqual(p.player.audiovisualBackgroundPlaybackPolicy, .pauses)
+        p.setBackgroundPlaybackEnabled(true)
+    }
+
+    private func postPlayerPause(_ reason: AVPlayer.RateDidChangeReason, on p: PlayerViewModel) {
+        NotificationCenter.default.post(name: AVPlayer.rateDidChangeNotification, object: p.player,
+                                        userInfo: [AVPlayer.rateDidChangeReasonKey: reason.rawValue])
+    }
+
+    func testBackgroundPauseRetriesOnlyOnceAndRespectsManualPause() async throws {
+        let p = makePlayer()
+        defer { p.pause() }
+        p.openMedia(url: try silence(directory(), "Background"), autoplay: true)
+        try await waitUntil { p.player.currentTime().seconds > 0.25 }
+        let item = p.player.currentItem
+        p.player.pause()
+        let position = p.player.currentTime().seconds
+        postPlayerPause(.appBackgrounded, on: p)
+        try await waitUntil { p.player.currentTime().seconds > position + 0.25 }
+        XCTAssertTrue(p.player.currentItem === item)
+        p.player.pause()
+        postPlayerPause(.appBackgrounded, on: p)
+        try await Task.sleep(for: .milliseconds(180))
+        XCTAssertEqual(p.player.rate, 0)
+        p.applicationDidBecomeActive()
+        XCTAssertEqual(p.player.rate, 0)
+        p.pause()
+        postPlayerPause(.appBackgrounded, on: p)
+        try await Task.sleep(for: .milliseconds(180))
+        XCTAssertEqual(p.player.rate, 0)
+    }
+
+    func testPlayerInterruptionNeedsPermissionEvenWhenAppReturns() async throws {
+        let p = makePlayer()
+        defer { p.pause() }
+        p.openMedia(url: try silence(directory(), "Keyboard"), autoplay: true)
+        try await waitUntil { p.player.currentTime().seconds > 0.25 }
+        p.player.pause()
+        postPlayerPause(.audioSessionInterrupted, on: p)
+        try await waitUntil { p.state.playbackPhase == .paused }
+        p.applicationDidBecomeActive()
+        postPlayerPause(.appBackgrounded, on: p)
+        try await Task.sleep(for: .milliseconds(180))
+        XCTAssertEqual(p.player.rate, 0)
+        let before = p.player.currentTime().seconds
+        interrupt(.ended)
+        try await waitUntil { p.player.currentTime().seconds > before + 0.25 }
+    }
+
+    func testInterruptionDoesNotOverrideTimerOrSystemPause() async throws {
+        let p = makePlayer()
+        defer { p.pause(); p.stopSleep() }
+        p.openMedia(url: try silence(directory(), "Quiet"), autoplay: true)
+        try await waitUntil { p.state.playbackPhase == .playing }
+        interrupt(.began)
+        try await waitUntil { p.state.playbackPhase == .paused }
+        interrupt(.ended, resume: false)
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(p.player.rate, 0)
+        p.play()
+        try await waitUntil { p.state.playbackPhase == .playing }
+        p.setSleepTimer(duration: 0.3)
+        interrupt(.began)
+        try await waitUntil { p.state.playbackPhase == .paused }
+        try await waitUntil { !p.state.sleepTimer.isActive }
+        interrupt(.ended)
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(p.player.rate, 0)
+    }
+
+    func testChangingItemDuringInterruptionCancelsAutomaticResume() async throws {
+        let p = makePlayer()
+        defer { p.pause() }
+        let root = try directory()
+        p.openMedia(url: try silence(root, "Playing"), autoplay: true)
+        try await waitUntil { p.state.playbackPhase == .playing }
+        interrupt(.began)
+        try await waitUntil { p.state.playbackPhase == .paused }
+        p.openMedia(url: try silence(root, "Paused"))
+        try await ready(p)
+        interrupt(.ended)
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(p.player.rate, 0)
+    }
+
     func testCopyInPlaceLeavesOriginalAndProgressIntact() throws {
         let root = try directory()
         let a = try silence(root, "Quiet")
@@ -513,12 +655,27 @@ final class RegressionTests: XCTestCase {
         p.pauseSleepTimer()
         p.extendSleep()
         XCTAssertTrue(p.state.isSleepTimerPaused)
+        XCTAssertEqual(p.state.sleepTimer.duration, 2100)
         XCTAssertEqual(p.state.remainingSleepTime ?? 0, 2100, accuracy: 1)
         p.toggleSleepTimer(duration: 300)
         XCTAssertEqual(p.state.remainingSleepTime ?? 0, 2100, accuracy: 1)
+        XCTAssertEqual(p.state.sleepTimer.duration, 2100)
         p.setSleepTimer(duration: 300)
         XCTAssertEqual(p.state.remainingSleepTime ?? 0, 300, accuracy: 1)
         p.setSleepTimer(duration: nil)
+        XCTAssertNil(p.state.sleepTimer.remainingFraction())
+    }
+
+    func testCountdownDialAccountsForElapsedTimeWhenExtended() {
+        let now = Date()
+        let timer = SleepTimer.countdown(until: now.addingTimeInterval(300), duration: 1200)
+        XCTAssertEqual(timer.remainingFraction(at: now), 0.25)
+        XCTAssertEqual(timer.remainingFraction(at: now.addingTimeInterval(301)), 0)
+        XCTAssertEqual(timer.extended(by: 300).remainingFraction(at: now), 0.4)
+        let paused = SleepTimer.paused(remaining: 300, duration: 1200).extended(by: 300)
+        XCTAssertEqual(paused.remainingFraction(at: now.addingTimeInterval(1800)), 0.4)
+        XCTAssertNil(SleepTimer.trackEnd.remainingFraction())
+        XCTAssertNil(SleepTimer.workEnd([]).remainingFraction())
     }
 
     func testSkipCommandInterval() {
@@ -822,6 +979,69 @@ extension RegressionTests {
 }
 
 extension RegressionTests {
+    func testSleepHistoryPreservesStartAndUsesManualTrackDestination() async throws {
+        let root = try directory()
+        let a = try silence(root, "First"), b = try silence(root, "Second")
+        let p = libraryPlayer
+        _ = library
+        defer { p.pause(); p.stopSleep() }
+        p.openMedia(url: a, queue: PlaybackQueue(items: [a,b], currentURL: a))
+        try await ready(p)
+        p.setSleepTimer(duration: 300)
+        p.pauseSleepTimer()
+        XCTAssertEqual(library.notes.sleepChoices.count, 1)
+        p.seek(to: 7)
+        XCTAssertEqual(library.notes.sleepChoices.map(\.kind), [.start, .action])
+        XCTAssertEqual(library.notes.sleepChoices.last?.position, 7)
+        progress.save(position: 3, duration: 12, for: b)
+        p.playNextItem()
+        try await ready(p)
+        let choices = library.notes.sleepChoices
+        XCTAssertEqual(choices.map(\.kind), [.start, .action])
+        XCTAssertEqual(choices.compactMap { library.notes.url($0.media) }, [a,b])
+        XCTAssertEqual(choices.last?.position, 3)
+    }
+
+    func testCountdownStopsAtPlayerTimeEvenBetweenProgressTicks() async throws {
+        let p = libraryPlayer
+        _ = library
+        defer { p.pause(); p.stopSleep() }
+        p.openMedia(url: try silence(directory(), "At deadline"), autoplay: true)
+        try await waitUntil { p.state.playbackPhase == .playing }
+        p.setSleepTimer(duration: 0.65)
+        try await waitUntil { !p.state.sleepTimer.isActive }
+        let stop = try XCTUnwrap(library.notes.sleep?.last)
+        XCTAssertEqual(stop.kind, .stop)
+        XCTAssertEqual(stop.position, p.player.currentTime().seconds, accuracy: 0.025)
+        XCTAssertEqual(p.player.rate, 0)
+    }
+
+    func testSleepHistoryUsesEventOrderAcrossAutomaticTrackChange() async throws {
+        let root = try directory()
+        let a = try silence(root, "First", seconds: 4), b = try silence(root, "Second")
+        let p = libraryPlayer
+        _ = library
+        defer { p.pause(); p.stopSleep() }
+        p.openMedia(url: a, queue: PlaybackQueue(items: [a,b], currentURL: a))
+        try await ready(p)
+        p.setSleepTimer(duration: 1.8)
+        p.seek(to: 3.5)
+        p.play()
+        try await waitUntil { !p.state.sleepTimer.isActive }
+        let saved = ListeningStore(directory: sandbox).value
+        let rows = saved.sleepChoices
+        XCTAssertEqual(rows.map(\.kind), [.start, .action, .stop])
+        XCTAssertEqual(rows.map(\.date), rows.map(\.date).sorted())
+        XCTAssertEqual(rows.compactMap { saved.url($0.media) }, [a,a,b])
+        let action = try XCTUnwrap(rows.first { $0.kind == .action })
+        let stop = try XCTUnwrap(rows.last)
+        XCTAssertEqual(action.position, 3.5)
+        XCTAssertLessThan(stop.position, action.position)
+        XCTAssertGreaterThan(stop.date, action.date)
+        p.resumeSleepPosition(action)
+        try await waitUntil { p.state.sourceURL == a && p.player.currentTime().seconds >= 3.45 }
+    }
+
     func testPrivatePauseAndSleepPositions() async throws {
         let url = try silence(directory(), "Silent")
         let p = libraryPlayer

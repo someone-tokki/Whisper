@@ -10,6 +10,18 @@ struct ListeningNotes: Codable, Sendable {
     var clips: [AudioClip]?
     var captions: [String: [String: CaptionPreference]]?
 
+    var sleepChoices: [SleepPosition] {
+        // Track positions can go backwards after a repeat, a seek or a track change.
+        // Keep event order and prefer the most recent event at the same location.
+        var result: [SleepPosition] = []
+        for point in (sleep ?? []).reversed() where point.position.isFinite && point.position >= 0 {
+            if result.contains(where: { $0.kind == point.kind ||
+                ($0.media == point.media && abs($0.position - point.position) < 0.5) }) { continue }
+            result.append(point)
+        }
+        return result.reversed()
+    }
+
     mutating func reference(to url: URL) -> UUID {
         let path = url.standardizedFileURL.path
         if let found = locations.first(where: { $0.value == path && !unavailable.contains($0.key) }) { return found.key }

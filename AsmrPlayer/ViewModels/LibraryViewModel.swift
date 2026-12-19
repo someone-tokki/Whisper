@@ -196,7 +196,7 @@ final class LibraryViewModel: ObservableObject {
             errorMessage = L10n.string("文件已失效，请重新选择。")
             return
         }
-        player.openMedia(url: url, queue: queue ?? playbackQueue(for: url), autoplay: true, expandVideo: true)
+        player.openMedia(url: url, queue: queue ?? playbackQueue(for: url), autoplay: true, expandVideo: true, userInitiated: true)
     }
 
     func importSubtitle(from url: URL, player: PlayerViewModel, remember: Bool = true) {

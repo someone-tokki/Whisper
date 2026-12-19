@@ -2,6 +2,7 @@ import AVFoundation
 import Combine
 import Foundation
 import MediaPlayer
+import OSLog
 import SwiftUI
 import UIKit
 
@@ -69,6 +70,8 @@ final class PlayerViewModel: ObservableObject {
     private let progressStore: PlaybackProgressStore
     private var settingsObservers = Set<AnyCancellable>()
     private var endObserver: AnyCancellable?
+    private var rateObserver: AnyCancellable?
+    private var retriedBackgroundPause = false
     private var pendingSeek: UUID?
     private var remoteTargets: [(MPRemoteCommand, Any)] = []
     private var durationTracker = PlaybackDurationTracker()
@@ -78,6 +81,7 @@ final class PlayerViewModel: ObservableObject {
     private var didHandleCurrentItemEnd = false
     private var playbackRequested = false
     private var interruptedItem: UUID?
+    private let audioLog = Logger(subsystem: "Whisper", category: "Playback")
     private let speechSynthesizer = AVSpeechSynthesizer()
     private var lastSpokenSubtitleID: UUID?
     private var artworkLoadTask: Task<Void, Never>?
@@ -128,7 +132,8 @@ final class PlayerViewModel: ObservableObject {
     }
 
     func openMedia(url: URL, queue: PlaybackQueue? = nil, autoplay: Bool = false, expandVideo: Bool = false,
-                   start: Double? = nil, keepReturn: Bool = false, followingSleepPlan: Bool = false) {
+                   start: Double? = nil, keepReturn: Bool = false, followingSleepPlan: Bool = false,
+                   userInitiated: Bool = false) {
         stopPreview(resume: false)
         errorMessage = nil
         savePlaybackProgress(force: true)
@@ -177,6 +182,7 @@ final class PlayerViewModel: ObservableObject {
         subtitleAutoloadHandler?(assetURL)
         if expandVideo && state.isVideo { videoExpansionRequest = durationToken }
         if !followingSleepPlan && sleepBoundary != nil { stopSleep() }
+        if userInitiated { recordSleep(.action) }
         if swapRequested && autoplay { configureAudioSession(activate: true) }
         applySwap()
         if autoplay && start == nil {
@@ -310,13 +316,14 @@ final class PlayerViewModel: ObservableObject {
         stopPreview(resume: false)
         guard player.currentItem != nil else { return }
         interruptedItem = nil
+        if finishExpiredCountdown() { return }
         if (didHandleCurrentItemEnd || (state.hasKnownDuration && state.currentTime >= state.duration)) && pendingSeek == nil {
             playbackRequested = true
             seek(to: 0, restarting: true)
             return
         }
+        guard configureAudioSession(activate: true) else { pause(); return }
         playbackRequested = true
-        configureAudioSession(activate: true)
         waitingForMix = swapTask != nil
         if !waitingForMix { player.playImmediately(atRate: state.playbackRate) }
         state.isPlaying = true
@@ -396,11 +403,11 @@ final class PlayerViewModel: ObservableObject {
     func playPreviousItem() { navigate(forward: false) }
     func playNextItem() { navigate(forward: true) }
 
-    private func navigate(forward: Bool) {
+    private func navigate(forward: Bool, automatic: Bool = false) {
         var queue = state.playbackQueue
         while let url = forward ? queue.nextURL(mode: state.playbackMode) : queue.previousURL(mode: state.playbackMode) {
             if FileManager.default.fileExists(atPath: url.path) {
-                openMedia(url: url, queue: queue, autoplay: true)
+                openMedia(url: url, queue: queue, autoplay: true, userInitiated: !automatic)
                 return
             }
             queue.synchronize(with: queue.items.filter { $0 != url })
@@ -553,24 +560,26 @@ final class PlayerViewModel: ObservableObject {
     func setSleepTimer(duration: TimeInterval?) {
         stopSleep()
         guard let duration, duration.isFinite, duration > 0 else { return }
-        sleepIsPrivate = settings.noHistory
+        sleepIsPrivate = settings.noHistory || state.sourceURL == nil
+        state.sleepTimer = .countdown(until: Date().addingTimeInterval(duration), duration: duration)
         recordSleep(.start)
-        state.sleepTimer = .countdown(until: Date().addingTimeInterval(duration))
         runSleepCountdown()
     }
 
     func pauseSleepTimer() {
-        guard state.isSleepTimerRunning, let remaining = state.remainingSleepTime else { return }
+        guard case .countdown(_, let duration) = state.sleepTimer, let remaining = state.remainingSleepTime else { return }
         guard remaining > 0 else { finishSleep(); return }
         sleepTimerTask?.cancel()
         sleepTimerTask = nil
-        state.sleepTimer = .paused(remaining)
+        state.sleepTimer = .paused(remaining: remaining, duration: duration)
         setFade(1)
+        recordSleep(.action)
     }
 
     func resumeSleepTimer() {
-        guard case .paused(let remaining) = state.sleepTimer, remaining > 0 else { return }
-        state.sleepTimer = .countdown(until: Date().addingTimeInterval(remaining))
+        guard case .paused(let remaining, let duration) = state.sleepTimer, remaining > 0 else { return }
+        state.sleepTimer = .countdown(until: Date().addingTimeInterval(remaining), duration: duration)
+        recordSleep(.action)
         runSleepCountdown()
     }
 
@@ -586,15 +595,14 @@ final class PlayerViewModel: ObservableObject {
 
     private func runSleepCountdown() {
         sleepTimerTask?.cancel()
+        refreshFade()
         sleepTimerTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
+            while !Task.isCancelled, let delay = self?.state.remainingSleepTime {
+                // Wake at the deadline even if it falls between whole-second display updates.
+                try? await Task.sleep(for: .seconds(min(1, delay)))
                 guard !Task.isCancelled else { return }
                 guard let self else { return }
-                guard self.state.isSleepTimerRunning, let remaining = self.state.remainingSleepTime else {
-                    self.sleepTimerTask = nil
-                    return
-                }
+                guard self.state.isSleepTimerRunning, let remaining = self.state.remainingSleepTime else { return }
                 self.refreshFade()
                 if remaining <= 0 {
                     self.finishSleep()
@@ -607,54 +615,126 @@ final class PlayerViewModel: ObservableObject {
 
     private func observeAudioSession() {
         let center = NotificationCenter.default
+        observeInterruptions(center)
+        center.publisher(for: AVAudioSession.routeChangeNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] note in
+                guard let self, self.activeDurationToken != nil || self.previewURL != nil,
+                      let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                      let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
+                let previous = note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+                let oldOutputs = previous?.outputs.map(\.uid) ?? []
+                let outputs = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.uid)
+                // An input-only change doesn't mean headphones were removed. If the
+                // old route isn't available, err on the side of keeping audio private.
+                if !oldOutputs.isEmpty, Set(oldOutputs) == Set(outputs), reason != .routeConfigurationChange { return }
+                if reason == .oldDeviceUnavailable {
+                    self.audioLog.info("Output disconnected. Pausing playback.")
+                    self.pause()
+                }
+                if self.swapRequested { self.applySwap() }
+            }.store(in: &settingsObservers)
+    }
+
+    private func observeInterruptions(_ center: NotificationCenter) {
+        #if compiler(>=6.4)
+        if #available(iOS 27, *) {
+            center.publisher(for: AVAudioSession.didBecomeInactiveNotification)
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] note in
+                    guard let context = note.userInfo?[AVAudioSession.deactivationContextKey] as? AVAudioSession.DeactivationContext,
+                          context.source == .system else { return }
+                    self?.beginInterruption(reason: context.interruptionContext?.reason)
+                }.store(in: &settingsObservers)
+            center.publisher(for: AVAudioSession.resumptionRecommendationNotification)
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] note in
+                    guard let context = note.userInfo?[AVAudioSession.resumptionContextKey] as? AVAudioSession.ResumptionContext else { return }
+                    self?.endInterruption(shouldResume: context.recommendation == .shouldResume)
+                }.store(in: &settingsObservers)
+            return
+        }
+        #endif
         center.publisher(for: AVAudioSession.interruptionNotification)
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] note in
                 guard let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
-                let options = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    if type == AVAudioSession.InterruptionType.began.rawValue {
-                        let token = self.playbackRequested && self.previewURL == nil ? self.activeDurationToken : nil
-                        self.pause()
-                        self.interruptedItem = token
-                    } else if type == AVAudioSession.InterruptionType.ended.rawValue {
-                        defer { self.interruptedItem = nil }
-                        guard let token = self.interruptedItem, token == self.activeDurationToken,
-                              AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume) else { return }
-                        self.play()
-                    }
-                }
-            }.store(in: &settingsObservers)
-        center.publisher(for: AVAudioSession.routeChangeNotification)
-            .sink { [weak self] note in
-                guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
-                      let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
-                Task { @MainActor [weak self] in
-                    if reason == .oldDeviceUnavailable { self?.pause() }
-                    if self?.swapRequested == true { self?.applySwap() }
+                if type == AVAudioSession.InterruptionType.began.rawValue {
+                    let reason = note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt
+                    self?.beginInterruption(reason: reason.flatMap(AVAudioSession.InterruptionReason.init(rawValue:)))
+                } else if type == AVAudioSession.InterruptionType.ended.rawValue {
+                    let options = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+                    self?.endInterruption(shouldResume: AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume))
                 }
             }.store(in: &settingsObservers)
     }
 
-    private func configureAudioSession(activate: Bool, reportsErrors: Bool = true) {
+    private func beginInterruption(reason: AVAudioSession.InterruptionReason?) {
+        guard playbackRequested || initialPlayback || previewURL != nil || interruptedItem != nil else { return }
+        audioLog.info("Audio interruption began, reason \(reason?.rawValue ?? 0).")
+        if reason == .routeDisconnected {
+            pause()
+            return
+        }
+        // Multiple begin notifications may precede one end. Only the first
+        // can tell us whether playback was requested before the interruption.
+        guard interruptedItem == nil else { return }
+        let token = previewURL == nil ? activeDurationToken : nil
+        pause()
+        interruptedItem = token
+    }
+
+    private func endInterruption(shouldResume: Bool) {
+        guard let token = interruptedItem else { return }
+        interruptedItem = nil
+        audioLog.info("Audio interruption ended, system recommends resume: \(shouldResume).")
+        guard shouldResume, token == activeDurationToken, previewURL == nil,
+              player.currentItem?.status != .failed,
+              settings.backgroundPlaybackEnabled || UIApplication.shared.applicationState != .background else { return }
+        play()
+    }
+
+    private func handlePlayerPause(_ reason: AVPlayer.RateDidChangeReason, token: UUID) {
+        guard activeDurationToken == token, playbackRequested, player.rate == 0,
+              previewURL == nil, !waitingForMix, !didHandleCurrentItemEnd else { return }
+        switch reason {
+        case .audioSessionInterrupted:
+            // AVPlayer can pause before the session's begin notification reaches us.
+            // Only a positive resumption recommendation may restart this item.
+            beginInterruption(reason: nil)
+        case .appBackgrounded:
+            guard settings.backgroundPlaybackEnabled, !retriedBackgroundPause,
+                  interruptedItem == nil, pendingSeek == nil,
+                  player.currentItem?.status == .readyToPlay,
+                  !AVAudioSession.sharedInstance().secondaryAudioShouldBeSilencedHint else { return }
+            retriedBackgroundPause = true
+            audioLog.info("Player paused on background transition. Retrying once.")
+            play()
+        default:
+            break
+        }
+    }
+
+    @discardableResult
+    private func configureAudioSession(activate: Bool, reportsErrors: Bool = true) -> Bool {
+        player.audiovisualBackgroundPlaybackPolicy = settings.backgroundPlaybackEnabled ? .continuesIfPossible : .pauses
         do {
             let session = AVAudioSession.sharedInstance()
             let category: AVAudioSession.Category = settings.backgroundPlaybackEnabled ? .playback : .ambient
-            let preferredOptions: AVAudioSession.CategoryOptions = settings.backgroundPlaybackEnabled
-                ? [.allowAirPlay, .allowBluetoothA2DP]
-                : []
-            do {
-                try session.setCategory(category, mode: .default, options: preferredOptions)
-            } catch {
-                try session.setCategory(category, mode: .default, options: [])
+            // Playback-only sessions already support AirPlay and A2DP.
+            if session.category != category || session.mode != .default {
+                try session.setCategory(category, mode: .default)
             }
             if activate {
                 try session.setActive(true)
             }
+            return true
         } catch {
+            audioLog.error("Audio session configuration failed, code \((error as NSError).code).")
             if reportsErrors {
                 errorMessage = L10n.format("音频会话配置失败：%@", error.localizedDescription)
             }
+            return false
         }
     }
 
@@ -731,17 +811,14 @@ final class PlayerViewModel: ObservableObject {
     private func playbackDidEnd(token: UUID) {
         guard previewURL == nil, activeDurationToken == token, playbackRequested,
               pendingSeek == nil, !didHandleCurrentItemEnd else { return }
-        if state.isSleepTimerRunning && (state.remainingSleepTime ?? 1) <= 0 {
-            finishSleep()
-            return
-        }
+        if finishExpiredCountdown() { return }
         if let range = clipRange {
             if range.repeating {
                 didHandleCurrentItemEnd = true
                 seek(to: range.start, restarting: true)
             } else if !nextClips.isEmpty {
                 let next = nextClips.removeFirst()
-                playClip(next, following: nextClips)
+                playClip(next, following: nextClips, automatic: true)
             } else {
                 pause()
                 clearClip()
@@ -763,14 +840,14 @@ final class PlayerViewModel: ObservableObject {
             return
         }
         if state.playbackQueue.currentIndex == nil {
-            playNextItem()
+            navigate(forward: true, automatic: true)
             return
         }
         switch state.playbackMode {
         case .repeatOne:
             seek(to: 0, restarting: true)
         case .repeatAll, .shuffle:
-            playNextItem()
+            navigate(forward: true, automatic: true)
         }
     }
 
@@ -785,8 +862,8 @@ final class PlayerViewModel: ObservableObject {
         settings.$subtitleSpeechEnabled.sink { [weak self] enabled in
             if !enabled { self?.stopSubtitleSpeech() }
         }.store(in: &settingsObservers)
-        register(commandCenter.playCommand) { $0.play() }
-        register(commandCenter.pauseCommand) { $0.pause() }
+        register(commandCenter.playCommand) { $0.recordSleep(.action); $0.play() }
+        register(commandCenter.pauseCommand) { $0.pause(); $0.recordSleep(.action) }
         register(commandCenter.skipForwardCommand) { $0.skipForward() }
         register(commandCenter.skipBackwardCommand) { $0.skipBackward() }
         register(commandCenter.previousTrackCommand) { $0.performRemoteAction($0.settings.remotePreviousAction) }
@@ -797,10 +874,7 @@ final class PlayerViewModel: ObservableObject {
         command.isEnabled = true
         let target = command.addTarget { [weak self] _ in
             Task { @MainActor [weak self] in
-                if let self {
-                    self.recordSleep(.action)
-                    action(self)
-                }
+                if let self { action(self) }
             }
             return .success
         }
@@ -821,6 +895,12 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private func observe(item: AVPlayerItem, durationToken: UUID) {
+        rateObserver = NotificationCenter.default.publisher(for: AVPlayer.rateDidChangeNotification, object: player)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] note in
+                guard let reason = note.userInfo?[AVPlayer.rateDidChangeReasonKey] as? String else { return }
+                self?.handlePlayerPause(.init(rawValue: reason), token: durationToken)
+            }
         endObserver = NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification, object: item)
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in self?.playbackDidEnd(token: durationToken) }
@@ -847,6 +927,7 @@ final class PlayerViewModel: ObservableObject {
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
         endObserver = nil
+        rateObserver = nil
         pendingSeek = nil
         itemStatusObservation?.invalidate()
         itemStatusObservation = nil
@@ -888,7 +969,7 @@ final class PlayerViewModel: ObservableObject {
                 initialPosition = nil
                 let launch = initialPlayback
                 initialPlayback = false
-                seek(to: min(position, max(0, state.duration - 0.01)), restarting: launch)
+                seek(to: min(position, max(0, state.duration - 0.01)), restarting: launch, automatic: true)
                 if launch { playbackRequested = true }
             } else {
                 restoreProgress(for: pending)
@@ -897,8 +978,9 @@ final class PlayerViewModel: ObservableObject {
         updateNowPlaying()
     }
 
-    func syncCaptionsOnResume() {
-        guard state.sourceURL != nil, pendingSeek == nil, previewURL == nil else { return }
+    func applicationDidBecomeActive() {
+        retriedBackgroundPause = false
+        guard !finishExpiredCountdown(), state.sourceURL != nil, pendingSeek == nil, previewURL == nil else { return }
         let time = player.currentTime().seconds
         if time.isFinite && time >= 0 { state.currentTime = time }
         refreshActiveSubtitle()
@@ -955,10 +1037,14 @@ final class PlayerViewModel: ObservableObject {
         speechSynthesizer.stopSpeaking(at: .immediate)
     }
 
+    private func savedPosition(for url: URL) -> TimeInterval? {
+        guard let record = progressStore.record(for: url), !record.completed, record.position > 0,
+              record.position < (state.hasKnownDuration ? state.duration : record.duration) else { return nil }
+        return record.position
+    }
+
     private func restoreProgress(for url: URL) {
-        guard let record = progressStore.record(for: url), !record.completed else { return }
-        guard record.position > 0, record.position < state.duration else { return }
-        seek(to: record.position, automatic: true)
+        if let position = savedPosition(for: url) { seek(to: position, automatic: true) }
     }
 
     func savePlaybackProgress(force: Bool = false, afterSeek: Bool = false) {
@@ -1151,7 +1237,7 @@ extension PlayerViewModel {
             seek(to: point.position)
             if point.playing { play() }
         } else {
-            openMedia(url: point.file, queue: point.queue, autoplay: point.playing, start: point.position)
+            openMedia(url: point.file, queue: point.queue, autoplay: point.playing, start: point.position, userInitiated: true)
         }
         library?.cancelCaptionLoad()
         let pair = point.captions
@@ -1222,7 +1308,7 @@ extension PlayerViewModel {
             listen(row)
         } else {
             rememberListening()
-            openMedia(url: media, queue: queue, autoplay: true, start: max(0, row.start - 0.3), keepReturn: true)
+            openMedia(url: media, queue: queue, autoplay: true, start: max(0, row.start - 0.3), keepReturn: true, userInitiated: true)
         }
         if !selected.contains(hit.file) || (!same && lib?.captionCatalog.conflicts(media, hit.file) == true) {
             lib?.chooseCaption(hit.file, secondary: false,
@@ -1248,7 +1334,7 @@ extension PlayerViewModel {
         player.currentItem?.forwardPlaybackEndTime = .invalid
     }
 
-    func playClip(_ clip: AudioClip, following: [AudioClip] = []) {
+    func playClip(_ clip: AudioClip, following: [AudioClip] = [], automatic: Bool = false) {
         guard let url = library?.notes.url(clip.media) else {
             errorMessage = L10n.string("文件已失效，请重新选择。")
             pause()
@@ -1258,11 +1344,11 @@ extension PlayerViewModel {
         nextClips = following
         if url == state.sourceURL && state.hasKnownDuration {
             setRange(clip.start, min(clip.end, state.duration), loop: false)
-            seek(to: clip.start)
+            seek(to: clip.start, automatic: automatic)
             play()
         } else {
             openMedia(url: url, queue: PlaybackQueue(items: [url], currentURL: url),
-                      autoplay: true, start: clip.start, keepReturn: true)
+                      autoplay: true, start: clip.start, keepReturn: true, userInitiated: !automatic)
             setRange(clip.start, clip.end, loop: false)
         }
     }
@@ -1276,10 +1362,19 @@ extension PlayerViewModel {
         setFade(1)
     }
 
+    private func finishExpiredCountdown() -> Bool {
+        guard state.isSleepTimerRunning, let remaining = state.remainingSleepTime, remaining <= 0 else { return false }
+        finishSleep()
+        return true
+    }
+
     private func finishSleep() {
-        recordSleep(.stop)
+        let stoppedAt = Date()
+        audioLog.info("Sleep timer reached its stop condition.")
         listenBack?.playing = false
         pause()
+        if let file = state.sourceURL { state.currentTime = sleepPosition(for: file) }
+        recordSleep(.stop, date: stoppedAt)
         stopSleep()
     }
 
@@ -1329,15 +1424,26 @@ extension PlayerViewModel {
         setFade(Float(max(0, min(1, remaining / settings.fadeSeconds))))
     }
 
-    private func recordSleep(_ kind: SleepPosition.Kind) {
+    private func sleepPosition(for file: URL) -> TimeInterval {
+        // Item changes and seeks update the desired position before AVPlayer catches up.
+        if pendingRestoreURL == file { return initialPosition ?? savedPosition(for: file) ?? 0 }
+        if pendingSeek != nil || didHandleCurrentItemEnd { return state.currentTime }
+        let time = player.currentTime().seconds
+        guard time.isFinite, time >= 0 else { return state.currentTime }
+        return state.hasKnownDuration ? min(time, state.duration) : time
+    }
+
+    private func recordSleep(_ kind: SleepPosition.Kind, date: Date = Date()) {
         guard !settings.noHistory, !sleepIsPrivate, let file = state.sourceURL, let library,
-              kind == .start || state.sleepTimer.isActive else { return }
+              state.sleepTimer.isActive else { return }
+        let position = kind == .stop ? state.currentTime : sleepPosition(for: file)
         let pair = library.workTrack(for: file)
         library.editNotes { notes in
             var rows = kind == .start ? [] : (notes.sleep ?? [])
             let ref = notes.reference(to: file)
-            rows.removeAll { $0.kind == kind || ($0.media == ref && abs($0.position - state.currentTime) < 0.5) }
-            rows.append(.init(kind: kind, media: ref, position: state.currentTime, date: Date(),
+            // Merge coincident choices for display only. A later action can move away from the start.
+            rows.removeAll { $0.kind == kind }
+            rows.append(.init(kind: kind, media: ref, position: position, date: date,
                               title: [pair?.0.info.title, state.title].compactMap { $0 }.joined(separator: " · "),
                               edition: pair?.1?.id))
             notes.sleep = rows
@@ -1352,7 +1458,7 @@ extension PlayerViewModel {
         let work = library?.workTrack(for: url)
         let queue = PlaybackQueue(source: work.map { .work($0.0.id) } ?? .none,
                                   items: work?.1?.tracks ?? [url], currentURL: url)
-        openMedia(url: url, queue: queue, autoplay: true, start: point.position)
+        openMedia(url: url, queue: queue, autoplay: true, start: point.position, userInitiated: true)
     }
 }
 

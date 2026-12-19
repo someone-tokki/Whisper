@@ -277,6 +277,15 @@
 "当前作品" = "This work";
 "清除索引" = "Clear index";
 "选择音轨" = "Choose track";
+"换轨、循环或回听后，轨内位置可能变小。" = "The position within a track can decrease after a track change, a loop or a rewind.";
+"轨内位置" = "In track";
+"倒计时" = "Countdown";
+"调整时长" = "Change duration";
+"定时时长" = "Duration";
+"增加 5 分钟" = "Add 5 minutes";
+"减少 5 分钟" = "Subtract 5 minutes";
+"继续" = "Resume";
+"剩余时间" = "Remaining";
 "睡前续听" = "Resume a bedtime session";
 "睡前" = "Bedtime";
 "开始定时" = "Start timer";

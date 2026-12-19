@@ -101,6 +101,22 @@ extension LibraryViewModel {
             try! script.write(to: dir.appendingPathComponent("Silence.zh.srt"))
         }
         try! silence.write(to: dir.appendingPathComponent("ToDelete.wav"))
+        if CommandLine.arguments.contains("--saved-sleep") {
+            let store = ListeningStore(directory: AppStorageLocation.applicationSupportDirectory, root: dir)
+            let midnight = Calendar.current.startOfDay(for: Date())
+            try! store.edit { notes in
+                let first = notes.reference(to: dir.appendingPathComponent("Silence.wav"))
+                let next = notes.reference(to: dir.appendingPathComponent("ToDelete.wav"))
+                notes.sleep = [
+                    .init(kind: .start, media: first, position: 10, date: midnight.addingTimeInterval(-55),
+                          title: "雨夜 · 01 窗边", edition: "WAV"),
+                    .init(kind: .action, media: first, position: 45, date: midnight.addingTimeInterval(-20),
+                          title: "雨夜 · 01 窗边", edition: "WAV"),
+                    .init(kind: .stop, media: next, position: 12, date: midnight.addingTimeInterval(7),
+                          title: "雨夜 · 02 晚安", edition: "WAV")
+                ]
+            }
+        }
         try! Data(base64Encoded: "PAYLOAD")!.write(to: dir.appendingPathComponent("Sample.mp4"))
         try! "1\n00:00:00,000 --> 00:01:59,000\nCaption\n".write(to: dir.appendingPathComponent("Sample.en.srt"), atomically: true, encoding: .utf8)
         UserDefaults.standard.set(false, forKey: "works.start")

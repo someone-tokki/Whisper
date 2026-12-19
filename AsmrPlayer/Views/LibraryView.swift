@@ -19,7 +19,6 @@ struct LibraryView: View {
             } else {
                 ZStack(alignment: .bottom) {
                     List {
-                        if !library.canGoBack && !library.isSelecting { LastNight() }
                         if library.items.isEmpty {
                             emptyState
                                 .padding(.top, 40)
@@ -95,7 +94,8 @@ struct LibraryView: View {
                             leadingToolbarItem
                         }
 
-                        ToolbarItem(placement: .topBarTrailing) {
+                        ToolbarItemGroup(placement: .topBarTrailing) {
+                            if !library.isSelecting { BedtimeResumeButton() }
                             trailingToolbarItem
                         }
                     }

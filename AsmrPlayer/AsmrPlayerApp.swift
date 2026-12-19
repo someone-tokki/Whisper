@@ -30,7 +30,7 @@ struct WhisperApp: App {
                 .environmentObject(player)
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
-                        player.syncCaptionsOnResume()
+                        player.applicationDidBecomeActive()
                         library.refresh()
                     }
                     if phase == .background {
