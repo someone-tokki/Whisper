@@ -105,7 +105,7 @@
 "播放控制" = "Playback controls";
 "当前播放" = "Now playing";
 "删除这个项目？" = "Delete this item?";
-"这个文件会从资料库文件夹中删除。" = "This file will be deleted from the library folder.";
+"所选项目及文件夹内的全部内容将移到“文件”App 的“最近删除”。" = "Selected items, including everything in selected folders, will move to Recently Deleted in the Files app.";
 "正在获取时长" = "Fetching duration";
 "正在获取媒体时长" = "Fetching media duration";
 "上移" = "Move Up";
@@ -120,7 +120,6 @@
 "删除选中的项目？" = "Delete selected items?";
 "只会从这个播放列表移除索引，不会删除资料库里的媒体文件。" = "Only the playlist entries will be removed; library files are kept.";
 "只会删除播放列表索引，不会删除资料库里的媒体文件。" = "Only the playlist will be deleted; library files are kept.";
-"这些文件会从资料库文件夹中删除。" = "These files will be deleted from the library folder.";
 "创建播放列表" = "Create Playlist";
 "编辑播放列表" = "Edit Playlist";
 "基本信息" = "Basic Information";

@@ -36,12 +36,26 @@ final class RegressionTests: XCTestCase {
         XCTFail("Timed out waiting for player state", file: file, line: line)
     }
 
-    private func directory() throws -> URL {
-        let base = sandbox
+    private func directory(in parent: URL? = nil) throws -> URL {
+        let base = parent ?? sandbox
         let folder = base.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
         return folder
+    }
+
+    // iOS provides Recently Deleted for shared Documents, not the temporary directory.
+    private func libraryWithTrash() throws -> LibraryViewModel {
+        let documents = try XCTUnwrap(FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first)
+        return LibraryViewModel(root: try directory(in: documents), support: sandbox, progress: progress,
+                                playlists: playlists, player: libraryPlayer)
+    }
+
+    private func restoreTestFolder(_ folder: URL) throws {
+        // The simulator supports trashItem in Documents but rejects .trashDirectory lookup.
+        let documents = try XCTUnwrap(FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first)
+        let trash = documents.appendingPathComponent(".Trash", isDirectory: true)
+        try FileManager.default.moveItem(at: trash.appendingPathComponent(folder.lastPathComponent), to: folder)
     }
 
     private func silence(_ dir: URL, _ name: String, seconds: Double = 12) throws -> URL {
@@ -158,10 +172,10 @@ final class RegressionTests: XCTestCase {
     }
 
     func testMoveFolderAndDeleteWhilePlaying() async throws {
-        let source = try directory()
-        let group = source.appendingPathComponent("Album", isDirectory: true)
-        let dest = try directory()
-        try FileManager.default.createDirectory(at: group, withIntermediateDirectories: false)
+        let library = try libraryWithTrash()
+        let source = try directory(in: library.rootDirectory)
+        let group = try directory(in: source)
+        let dest = try directory(in: library.rootDirectory)
         let a = try silence(group, "Quiet")
         let text = group.appendingPathComponent("Manual.srt")
         try "1\n00:00:00,000 --> 00:00:01,000\nA\n".write(to: text, atomically: true, encoding: .utf8)
@@ -179,7 +193,7 @@ final class RegressionTests: XCTestCase {
         library.cutSelection()
         library.enterFolder(url: dest)
         library.pasteClipboard()
-        let moved = dest.appendingPathComponent("Album/Quiet.wav")
+        let moved = dest.appendingPathComponent(group.lastPathComponent).appendingPathComponent("Quiet.wav")
         XCTAssertEqual(p.state.sourceURL?.path, moved.path)
         XCTAssertEqual(p.state.playbackQueue.items.map(\.path), [moved.path])
         XCTAssertEqual(playlists.playlist(id: list.id)?.itemPaths, [moved.path])
@@ -188,7 +202,7 @@ final class RegressionTests: XCTestCase {
         try await waitUntil { p.player.currentTime().seconds > 4.9 }
         XCTAssertFalse(p.state.isPlaying)
         try await waitUntil { p.state.subtitleURL?.lastPathComponent == "Manual.srt" }
-        XCTAssertEqual(p.state.subtitleURL?.path, dest.appendingPathComponent("Album/Manual.srt").path)
+        XCTAssertEqual(p.state.subtitleURL?.path, moved.deletingLastPathComponent().appendingPathComponent("Manual.srt").path)
         p.play()
         try await waitUntil { p.player.rate > 0 }
         library.delete(try XCTUnwrap(library.items.first))
@@ -198,6 +212,31 @@ final class RegressionTests: XCTestCase {
         XCTAssertEqual(playlists.playlist(id: list.id)?.itemPaths, [])
         try await Task.sleep(for: .milliseconds(4200))
         XCTAssertNil(PlaybackProgressStore(directory: sandbox).record(for: moved))
+        try restoreTestFolder(group)
+    }
+
+    func testDeletedWorkFolderCanBeRecoveredWithAllTracks() async throws {
+        let fm = FileManager.default
+        let library = try libraryWithTrash()
+        let parent = library.rootDirectory
+        let work = parent.appendingPathComponent("RJ990001 " + UUID().uuidString, isDirectory: true)
+        let folder = work.appendingPathComponent("WAV", isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let audio = try silence(folder, "01")
+        let original = try Data(contentsOf: audio)
+        let subtitle = folder.appendingPathComponent("01.zh.srt")
+        let script = Data("1\n00:00:00,000 --> 00:00:01,000\nHello\n".utf8)
+        try script.write(to: subtitle)
+        library.enterFolder(url: parent)
+        library.beginSelection(with: try XCTUnwrap(library.items.first { $0.url == work }))
+        library.deleteSelection()
+        XCTAssertNil(library.errorMessage)
+        XCTAssertFalse(fm.fileExists(atPath: work.path))
+        try restoreTestFolder(work)
+        XCTAssertEqual(try Data(contentsOf: audio), original)
+        XCTAssertEqual(try Data(contentsOf: subtitle), script)
+        await library.reloadIndex()
+        XCTAssertTrue(library.works.contains { $0.allAudio.contains(audio) })
     }
 
     func testFailedDeletionKeepsProgress() throws {

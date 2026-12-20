@@ -106,7 +106,7 @@ struct LibraryView: View {
                     }
                     Button("取消", role: .cancel) {}
                 } message: {
-                    Text("这些文件会从资料库文件夹中删除。")
+                    Text("所选项目及文件夹内的全部内容将移到“文件”App 的“最近删除”。")
                 }
                 .confirmationDialog("删除这个项目？", isPresented: Binding(
                     get: { pendingDeleteItem != nil },
@@ -118,7 +118,7 @@ struct LibraryView: View {
                     }
                     Button("取消", role: .cancel) { pendingDeleteItem = nil }
                 } message: {
-                    Text("这个文件会从资料库文件夹中删除。")
+                    Text("所选项目及文件夹内的全部内容将移到“文件”App 的“最近删除”。")
                 }
                 .alert("新建文件夹", isPresented: $showCreateFolder) {
                     TextField("文件夹名称", text: $newFolderName)

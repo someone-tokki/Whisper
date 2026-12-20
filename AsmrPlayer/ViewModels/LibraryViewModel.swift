@@ -345,7 +345,8 @@ final class LibraryViewModel: ObservableObject {
                     throw CocoaError(.fileWriteNoPermission)
                 }
                 try performChange(LibraryChange(url), result: &result) {
-                    try fileManager.removeItem(at: url)
+                    // Never fall back to permanently deleting a work if iOS refuses the move.
+                    try fileManager.trashItem(at: url, resultingItemURL: nil)
                 }
                 result.succeeded += 1
             } catch {
