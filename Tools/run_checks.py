@@ -30,7 +30,9 @@ with tempfile.TemporaryDirectory(prefix="whisper-tests-") as tmp:
     work = Path(tmp)
     project = Path("AsmrPlayer.xcodeproj")
     shutil.copytree(root / "AsmrPlayer", work / "AsmrPlayer")
-    shutil.copytree(root / project / "xcshareddata", work / project / "xcshareddata")
+    shutil.copyfile(root / "Build.xcconfig", work / "Build.xcconfig")
+    schemes = project / "xcshareddata" / "xcschemes"
+    shutil.copytree(root / schemes, work / schemes)
     bundle = "org.example.whispertouch" if args.ui else "org.example.whisperverify"
     text = (root / project / "project.pbxproj").read_text()
     text = re.sub(r"DEVELOPMENT_TEAM\s*=\s*[^;]*;", 'DEVELOPMENT_TEAM = "";', text)
@@ -64,7 +66,7 @@ extension LibraryViewModel {
         text = re.sub(r'BUNDLE_LOADER = [^;]+;', '', text)
         text = re.sub(r'TEST_HOST = [^;]+;', 'TEST_TARGET_NAME = Whisper;', text)
         text = text.replace("bundle.unit-test", "bundle.ui-testing")
-        (work / "WhisperTests").mkdir()
+        shutil.copytree(root / "WhisperTests/Fixtures", work / "WhisperTests/Fixtures")
         shutil.copyfile(root / "Tools/TouchTests.swift", work / "WhisperTests/WhisperTests.swift")
         (work / "WhisperTests/RegressionTests.swift").touch()
         video = work / "Sample.mp4"

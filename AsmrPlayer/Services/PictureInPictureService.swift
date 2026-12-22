@@ -26,7 +26,13 @@ final class PictureInPictureService: NSObject, ObservableObject {
     private var latestState: PlayerState?
     private var audioTimebase: CMTimebase?
     private var renderSize = CGSize(width: 960, height: 540)
-    private var lastRenderedSignature = ""
+    private struct FrameContent: Equatable {
+        let title: String
+        let subtitle: String?
+        let isPlaying: Bool
+        let size: CGSize
+    }
+    private var cachedFrame: (content: FrameContent, pixels: CVPixelBuffer, format: CMVideoFormatDescription)?
     private var lastPresentationTime: TimeInterval = 0
     private var duration: TimeInterval = 0
     private var currentTime: TimeInterval = 0
@@ -209,7 +215,7 @@ final class PictureInPictureService: NSObject, ObservableObject {
     }
 
     private func resetAudioSubtitleLayerForReuse(removeImage: Bool) {
-        lastRenderedSignature = ""
+        cachedFrame = nil
         lastPresentationTime = 0
         if removeImage || audioSubtitleLayer.status == .failed {
             audioSubtitleLayer.flushAndRemoveImage()
@@ -255,52 +261,42 @@ final class PictureInPictureService: NSObject, ObservableObject {
     }
 
     private func renderAudioSubtitleFrame(state: PlayerState, force: Bool) {
-        let subtitle = state.activeSubtitle?.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let signature = [
-            state.title,
-            subtitle ?? "",
-            state.isPlaying ? "playing" : "paused",
-            "\(Int(renderSize.width))x\(Int(renderSize.height))"
-        ].joined(separator: "|")
-        guard force || signature != lastRenderedSignature else { return }
-        lastRenderedSignature = signature
-
-        if state.currentTime + 0.04 < lastPresentationTime {
-            resetAudioSubtitleLayerForReuse(removeImage: true)
+        // Flush stale presentation times on a backwards seek, but retain the
+        // immutable pixels if the same line is still visible.
+        let needsFlush = state.currentTime + 0.04 < lastPresentationTime || audioSubtitleLayer.status == .failed
+        if needsFlush {
+            audioSubtitleLayer.flush()
+            lastPresentationTime = 0
         }
-
-        let presentationTime = max(state.currentTime, lastPresentationTime + 0.04)
+        let presentationTime = state.isPlaying ? max(state.currentTime, lastPresentationTime + 0.04) : state.currentTime
         guard let sampleBuffer = makeSubtitleSampleBuffer(
-            title: state.title,
-            subtitle: subtitle,
-            isPlaying: state.isPlaying,
-            time: presentationTime
+            state: state, time: presentationTime, force: force || needsFlush
         ) else { return }
 
-        if audioSubtitleLayer.status == .failed {
-            audioSubtitleLayer.flush()
-        }
         audioSubtitleLayer.enqueue(sampleBuffer)
         lastPresentationTime = presentationTime
     }
 
-    private func makeSubtitleSampleBuffer(
-        title: String,
-        subtitle: String?,
-        isPlaying: Bool,
-        time: TimeInterval
-    ) -> CMSampleBuffer? {
-        let image = makeSubtitleImage(title: title, subtitle: subtitle, isPlaying: isPlaying)
-        guard let pixelBuffer = makePixelBuffer(from: image) else { return nil }
-
-        var formatDescription: CMVideoFormatDescription?
-        CMVideoFormatDescriptionCreateForImageBuffer(
-            allocator: kCFAllocatorDefault,
-            imageBuffer: pixelBuffer,
-            formatDescriptionOut: &formatDescription
-        )
-        guard let formatDescription else { return nil }
-
+    // PiP needs regular samples even during long pauses in the dialogue. Only
+    // the timestamp changes in that case, so reuse one read-only image buffer.
+    func makeSubtitleSampleBuffer(state: PlayerState, time: TimeInterval, force: Bool) -> CMSampleBuffer? {
+        let content = FrameContent(title: state.title, subtitle: state.pictureInPictureSubtitle,
+                                   isPlaying: state.isPlaying, size: renderSize)
+        if cachedFrame?.content != content {
+            let image = makeSubtitleImage(title: content.title, subtitle: content.subtitle, isPlaying: content.isPlaying)
+            guard let pixels = makePixelBuffer(from: image) else { return nil }
+            var format: CMVideoFormatDescription?
+            CMVideoFormatDescriptionCreateForImageBuffer(
+                allocator: kCFAllocatorDefault,
+                imageBuffer: pixels,
+                formatDescriptionOut: &format
+            )
+            guard let format else { return nil }
+            cachedFrame = (content, pixels, format)
+        } else if !force {
+            return nil
+        }
+        guard let frame = cachedFrame else { return nil }
         var timing = CMSampleTimingInfo(
             duration: CMTime(seconds: 1.0 / 30.0, preferredTimescale: 600),
             presentationTimeStamp: CMTime(seconds: time, preferredTimescale: 600),
@@ -309,8 +305,8 @@ final class PictureInPictureService: NSObject, ObservableObject {
         var sampleBuffer: CMSampleBuffer?
         CMSampleBufferCreateReadyWithImageBuffer(
             allocator: kCFAllocatorDefault,
-            imageBuffer: pixelBuffer,
-            formatDescription: formatDescription,
+            imageBuffer: frame.pixels,
+            formatDescription: frame.format,
             sampleTiming: &timing,
             sampleBufferOut: &sampleBuffer
         )
@@ -319,7 +315,10 @@ final class PictureInPictureService: NSObject, ObservableObject {
 
     private func makeSubtitleImage(title: String, subtitle: String?, isPlaying: Bool) -> UIImage {
         let size = renderSize
-        let renderer = UIGraphicsImageRenderer(size: size)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
 
         return renderer.image { context in
             UIColor.black.setFill()
@@ -599,7 +598,6 @@ extension PictureInPictureService: @preconcurrency AVPictureInPictureSampleBuffe
         let width = max(Int(newRenderSize.width), 480)
         let height = max(Int(newRenderSize.height), 270)
         renderSize = CGSize(width: width, height: height)
-        lastRenderedSignature = ""
     }
 
     func pictureInPictureController(

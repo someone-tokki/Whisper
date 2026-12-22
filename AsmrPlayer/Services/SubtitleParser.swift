@@ -176,14 +176,16 @@ enum SubtitleParser {
             } else if webVTT, times == nil,
                       ["NOTE", "STYLE", "REGION"].contains(String(trimmed.prefix(while: { !$0.isWhitespace }))) {
                 notes = true
-            } else if let next = timing(trimmed) {
+            } else if trimmed.contains("-->"), trimmed.contains(":"),
+                      trimmed.utf8.contains(where: { (48...57).contains($0) }) {
                 // Some SRT files omit the blank line before the next numbered cue.
                 if !webVTT, content.count > 1, let last = content.last,
                    Int(last.trimmingCharacters(in: .whitespaces)) != nil {
                     content.removeLast()
                 }
+                // Keep malformed timing blocks out of the previous subtitle.
                 finishCue()
-                times = next
+                times = timing(trimmed)
             } else if times != nil {
                 content.append(line)
             }
@@ -193,10 +195,11 @@ enum SubtitleParser {
     }
 
     private static func timing(_ line: String) -> (start: Double, end: Double)? {
-        guard line.contains("-->") else { return nil }
         let pieces = line.components(separatedBy: "-->")
         guard pieces.count == 2,
-              let start = parseTimestamp(pieces[0]), let end = parseTimestamp(pieces[1]), end > start else { return nil }
+              let endToken = pieces[1].split(whereSeparator: \.isWhitespace).first,
+              let start = parseTimestamp(pieces[0]), let end = parseTimestamp(String(endToken)),
+              end > start else { return nil }
         return (start, end)
     }
 
@@ -218,7 +221,7 @@ enum SubtitleParser {
 
             for match in matches {
                 guard let minute = number(in: nsLine, range: match.range(at: 1)),
-                      let second = number(in: nsLine, range: match.range(at: 2)) else {
+                      let second = number(in: nsLine, range: match.range(at: 2)), second < 60 else {
                     continue
                 }
                 let fractionText = string(in: nsLine, range: match.range(at: 3)) ?? "0"
@@ -242,53 +245,61 @@ enum SubtitleParser {
     }
 
     private static func parseASS(_ source: String) -> [SubtitleCue] {
-        source.lines.compactMap { line in
+        let standard = ["layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text"]
+        var fields = standard
+        var inEvents = true // Some standalone exports omit the section header.
+        var cues = [SubtitleCue]()
+        for line in source.lines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard trimmed.lowercased().hasPrefix("dialogue:") else { return nil }
-            let payload = String(trimmed.dropFirst("Dialogue:".count))
-            let parts = payload.split(separator: ",", maxSplits: 9, omittingEmptySubsequences: false)
-            guard parts.count >= 10,
-                  let start = parseTimestamp(String(parts[1])),
-                  let end = parseTimestamp(String(parts[2])),
-                  end > start else {
-                return nil
+            if trimmed.hasPrefix("[") {
+                inEvents = trimmed.lowercased() == "[events]"
+                fields = standard
+                continue
             }
-
-            let text = cleanSubtitleMarkup(String(parts[9]))
+            guard inEvents, let colon = trimmed.firstIndex(of: ":") else { continue }
+            let key = trimmed[..<colon].lowercased()
+            let payload = trimmed[trimmed.index(after: colon)...]
+            if key == "format" {
+                fields = payload.split(separator: ",", omittingEmptySubsequences: false)
+                    .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+                continue
+            }
+            guard key == "dialogue", let startIndex = fields.firstIndex(of: "start"),
+                  let endIndex = fields.firstIndex(of: "end"), let textIndex = fields.firstIndex(of: "text") else { continue }
+            // Text may contain literal commas. Count columns after Text from the right.
+            let parts = payload.split(separator: ",", omittingEmptySubsequences: false)
+            let extra = parts.count - fields.count
+            guard extra >= 0 else { continue }
+            func column(_ i: Int) -> String { String(parts[i > textIndex ? i + extra : i]) }
+            guard let start = parseTimestamp(column(startIndex)), let end = parseTimestamp(column(endIndex)),
+                  end > start else { continue }
+            let text = cleanSubtitleMarkup(parts[textIndex...(textIndex + extra)].joined(separator: ","))
                 .replacingOccurrences(of: "\\N", with: "\n")
                 .replacingOccurrences(of: "\\n", with: "\n")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { return nil }
-            return SubtitleCue(index: 0, start: start, end: end, text: text)
+            if !text.isEmpty { cues.append(SubtitleCue(index: 0, start: start, end: end, text: text)) }
         }
+        return cues
     }
 
     private static func parseTimestamp(_ raw: String) -> TimeInterval? {
-        let clean = raw
-            .components(separatedBy: CharacterSet.whitespacesAndNewlines)
-            .first(where: { !$0.isEmpty })?
-            .replacingOccurrences(of: ",", with: ".")
-        guard let clean else { return nil }
-
-        let pieces = clean.split(separator: ":")
-        guard pieces.count >= 2 else { return nil }
-
-        let secondsPiece = pieces.last ?? "0"
-        let secondParts = secondsPiece.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
-        guard let seconds = Double(secondParts.first ?? "0") else { return nil }
-
-        let fraction: Double
-        if secondParts.count > 1 {
-            let fractionText = String(secondParts[1])
-            fraction = (Double(fractionText) ?? 0) / pow(10, Double(fractionText.count))
-        } else {
-            fraction = 0
+        let timestamp = raw.trimmingCharacters(in: .whitespaces)
+        let parts = timestamp.split(separator: ":", omittingEmptySubsequences: false)
+        func integer(_ part: Substring) -> Int? {
+            guard part.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+            return Int(part)
         }
-
-        let minutes = Double(pieces.dropLast().last ?? "0") ?? 0
-        let hours = pieces.count >= 3 ? Double(pieces.dropLast(2).last ?? "0") ?? 0 : 0
-        let value = hours * 3600 + minutes * 60 + seconds + fraction
-        return value.isFinite && value >= 0 ? value : nil
+        guard (2...3).contains(parts.count),
+              let minutes = integer(parts[parts.count - 2]), parts.count == 2 || minutes < 60,
+              let hours = parts.count == 3 ? integer(parts[0]) : 0 else { return nil }
+        let seconds = parts[parts.count - 1].split(omittingEmptySubsequences: false) { $0 == "." || $0 == "," }
+        guard (1...2).contains(seconds.count), let whole = integer(seconds[0]), whole < 60 else { return nil }
+        var fraction = 0.0
+        if seconds.count == 2 {
+            guard let digits = integer(seconds[1]) else { return nil }
+            fraction = Double(digits) / pow(10, Double(seconds[1].count))
+        }
+        return Double(hours) * 3600 + Double(minutes) * 60 + Double(whole) + fraction
     }
 
     private static func cleanSubtitleMarkup(_ raw: String) -> String {

@@ -29,10 +29,16 @@ struct LibrarySnapshot: Sendable {
         categories = items.map { SearchFilter(kind: $0.kind, fileExtension: $0.fileExtension) }
     }
 
-    func classified(_ item: LibraryItem) -> LibraryItem {
-        guard item.fileExtension == "TXT", let known = textFiles[item.url],
-              known.modifiedAt == item.modifiedAt, known.fileSize == item.fileSize else { return item }
+    func cachedTextFile(_ item: LibraryItem) -> LibraryItem? {
+        guard item.fileExtension == "TXT", item.kind != .folder, item.modifiedAt != .distantPast,
+              let known = textFiles[item.url], let number = known.textFileNumber,
+              number == item.textFileNumber, known.modifiedAt == item.modifiedAt,
+              known.fileSize == item.fileSize else { return nil }
         return known
+    }
+
+    func classified(_ item: LibraryItem) -> LibraryItem {
+        cachedTextFile(item) ?? item
     }
 
     static func normalize(_ text: String) -> String {
@@ -86,6 +92,7 @@ struct LibrarySnapshot: Sendable {
                 guard let values = try? fresh.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
                       values.contentModificationDate == item.modifiedAt,
                       Int64(values.fileSize ?? 0) == item.fileSize else { return true }
+                if let number = item.textFileNumber, LibraryItem.fileNumber(fresh) != number { return true }
             }
         }
         return false

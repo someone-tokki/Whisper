@@ -12,12 +12,18 @@ struct LibraryItem: Identifiable, Equatable, Sendable {
 
     let id: URL
     let url: URL
-    let kind: Kind
+    var kind: Kind
     let title: String
     let fileExtension: String
     let fileSize: Int64
     let modifiedAt: Date
     let childCount: Int?
+    var textFileNumber: UInt64?
+
+    static func fileNumber(_ url: URL) -> UInt64? {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        return (attributes?[.systemFileNumber] as? NSNumber)?.uint64Value
+    }
 
     var isPlayable: Bool {
         kind == .media

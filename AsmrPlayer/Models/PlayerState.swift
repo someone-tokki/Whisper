@@ -354,6 +354,7 @@ struct PlayerState {
     var subtitleVerticalOffset: Double = 0
     var sleepTimer: SleepTimer = .off
     var activeSubtitle: SubtitleCue?
+    var pictureInPictureSubtitle: String?
 
     var hasKnownDuration: Bool {
         duration.isFinite && duration > 0

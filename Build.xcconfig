@@ -1,0 +1,3 @@
+WHISPER_TEAM =
+WHISPER_BUNDLE_ID = com.example.Whisper
+#include? "Local.xcconfig"

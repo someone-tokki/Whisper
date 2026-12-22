@@ -67,7 +67,7 @@ final class LibraryViewModel: ObservableObject {
             self.captionPreferences = self.captionStore.value
             if let url = self.player?.state.sourceURL { self.autoLoadSubtitle(for: url) }
         }
-        retryPendingChange()
+        if hasPendingChange { retryPendingChange() }
         player.library = self
         player.subtitleAutoloadHandler = { [weak self] mediaURL in
             self?.autoLoadSubtitle(for: mediaURL)
@@ -376,7 +376,7 @@ final class LibraryViewModel: ObservableObject {
 
     private func recoverPendingChange() throws {
         guard hasPendingChange else { return }
-        let change = try PropertyListDecoder().decode(LibraryChange.self, from: Data(contentsOf: journal))
+        let change = try LibraryPaths(root: rootDirectory).journalChange(journal)
         let sourceExists = fileManager.fileExists(atPath: change.source)
         let destinationExists = change.destination.map { fileManager.fileExists(atPath: $0) } ?? false
         if !sourceExists && (destinationExists || change.destination == nil) {
@@ -395,7 +395,7 @@ final class LibraryViewModel: ObservableObject {
         }
         try progressStore.persistNow()
         try AppStorageLocation.ensureDirectory(for: journal)
-        try PropertyListEncoder().encode(change).write(to: journal, options: .atomic)
+        try LibraryPaths(root: rootDirectory).journalData(change).write(to: journal, options: .atomic)
         do {
             try operation()
         } catch {
@@ -558,8 +558,8 @@ final class LibraryViewModel: ObservableObject {
     private func scheduleSearchIndexRefresh() {
         searchIndexTask?.cancel()
         isIndexing = true
-        let task = Task.detached(priority: .utility) { [rootDirectory] in
-            LibraryScanner.scan(in: rootDirectory)
+        let task = Task.detached(priority: .utility) { [rootDirectory, snapshot] in
+            LibraryScanner.scan(in: rootDirectory, previous: snapshot)
         }
         searchIndexTask = task
         indexPublication?.cancel()
@@ -840,7 +840,15 @@ final class LibraryViewModel: ObservableObject {
             let catalog = captionCatalog, prefs = captionPreferences
             let revision = worksRevision
             let task = Task.detached(priority: .userInitiated) { () -> LoadedCaptions in
-                var files = prefs.selection(media: url, catalog: catalog, global: language)
+                var parsed = [URL: [SubtitleCue]]()
+                func loadCues(_ file: URL) -> [SubtitleCue]? {
+                    guard !Task.isCancelled else { return nil }
+                    if let cached = parsed[file] { return cached }
+                    let rows = try? SubtitleParser.parse(url: file, encoding: prefs.encoding(for: file).stringEncoding)
+                    parsed[file] = rows
+                    return rows
+                }
+                var files = prefs.selection(media: url, catalog: catalog, global: language, loadCues: loadCues)
                 let explicit = prefs.bindings[url.path] != nil ||
                     catalog.workIDs[url].flatMap { prefs.works[$0] } != nil
                 if !explicit && catalog.workIDs[url] == nil {
@@ -860,7 +868,7 @@ final class LibraryViewModel: ObservableObject {
                         result.secondaryConflict = i > 0
                         continue
                     }
-                    if let rows = try? SubtitleParser.parse(url: file, encoding: prefs.encoding(for: file).stringEncoding) {
+                    if let rows = loadCues(file) {
                         if result.first == nil { result.first = file; result.primary = rows }
                         else if file != result.first { result.second = file; result.secondary = rows }
                         if result.second != nil || (!explicit && catalog.workIDs[url] == nil) { break }
@@ -1000,7 +1008,7 @@ private enum LibraryScanner {
         return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
     }
 
-    static func scan(in rootDirectory: URL) -> LibrarySnapshot {
+    static func scan(in rootDirectory: URL, previous: LibrarySnapshot) -> LibrarySnapshot {
         var failed = false
         let fileManager = FileManager.default
         guard let enumerator = fileManager.enumerator(
@@ -1013,21 +1021,20 @@ private enum LibraryScanner {
         var items: [LibraryItem] = []
         for case let url as URL in enumerator {
             if Task.isCancelled { return LibrarySnapshot(root: rootDirectory) }
-            guard let item = makeItem(url, fileManager: fileManager, classifyText: true) else { continue }
+            guard let item = makeItem(url, fileManager: fileManager, previous: previous) else { continue }
             items.append(item)
         }
         return LibrarySnapshot(items: items.sorted(by: ordered), root: rootDirectory, failed: failed)
     }
 
-    static func makeItem(_ url: URL, fileManager: FileManager, classifyText: Bool = false) -> LibraryItem? {
+    static func makeItem(_ url: URL, fileManager: FileManager, previous: LibrarySnapshot? = nil) -> LibraryItem? {
         let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey, .isDirectoryKey])
         let isDirectory = values?.isDirectory == true
-        var kind = kind(for: url, isDirectory: isDirectory)
-        if classifyText, kind == .subtitle, url.pathExtension.lowercased() == "txt",
-           (try? SubtitleParser.parse(url: url)) == nil { kind = .document }
+        let kind = kind(for: url, isDirectory: isDirectory)
+        let isText = kind == .subtitle && url.pathExtension.lowercased() == "txt"
         let childCount = isDirectory ? ((try? fileManager.contentsOfDirectory(atPath: url.path).count) ?? 0) : nil
 
-        return LibraryItem(
+        var item = LibraryItem(
             id: url,
             url: url,
             kind: kind,
@@ -1035,8 +1042,20 @@ private enum LibraryScanner {
             fileExtension: url.pathExtension.uppercased(),
             fileSize: Int64(values?.fileSize ?? 0),
             modifiedAt: values?.contentModificationDate ?? .distantPast,
-            childCount: childCount
+            childCount: childCount,
+            textFileNumber: isText ? LibraryItem.fileNumber(url) : nil
         )
+        if isText, let previous {
+            if let cached = previous.cachedTextFile(item) { return cached }
+            do { _ = try SubtitleParser.parse(url: url) }
+            catch is SubtitleParser.ParserError { item.kind = .document }
+            catch {
+                // A temporary read error is not a reliable file classification.
+                item.kind = .document
+                item.textFileNumber = nil
+            }
+        }
+        return item
     }
 
     private static func kind(for url: URL, isDirectory: Bool) -> LibraryItem.Kind {

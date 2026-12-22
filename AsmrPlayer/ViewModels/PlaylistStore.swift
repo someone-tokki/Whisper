@@ -7,12 +7,16 @@ final class PlaylistStore: ObservableObject {
     @Published var statusMessage: String?
 
     weak var player: PlayerViewModel?
+    private typealias Archive = LibraryArchive<[Playlist]>
     private let storageURL: URL
+    private let paths: LibraryPaths
     private var readFailure: String?
     private let write: (Data, URL) throws -> Void
 
     init(directory: URL = AppStorageLocation.applicationSupportDirectory,
+         root: URL = .documentsDirectory,
          write: @escaping (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }) {
+        paths = LibraryPaths(root: root)
         storageURL = directory.appendingPathComponent("playlists.json")
         self.write = write
         refresh()
@@ -21,7 +25,25 @@ final class PlaylistStore: ObservableObject {
     func refresh() {
         do {
             let data = try Data(contentsOf: storageURL)
-            playlists = try JSONDecoder().decode([Playlist].self, from: data)
+            let decoder = JSONDecoder()
+            if let header = try? decoder.decode(Archive.Header.self, from: data) {
+                try header.check()
+                playlists = try decoder.decode(Archive.self, from: data).value.map { list in
+                    var restored = list
+                    restored.itemPaths = try list.itemPaths.map(paths.expanded)
+                    return restored
+                }
+            } else {
+                let old = try decoder.decode([Playlist].self, from: data)
+                let mapping = paths.legacyMapping(old.flatMap(\.itemPaths), support: storageURL.deletingLastPathComponent())
+                playlists = old.map { list in
+                    var restored = list
+                    restored.itemPaths = list.itemPaths.map { mapping[$0] ?? $0 }
+                    return restored
+                }
+                try LibraryPaths.backup(storageURL, reason: "legacy")
+                try persist(playlists)
+            }
             readFailure = nil
             errorMessage = nil
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile && playlists.isEmpty {
@@ -146,6 +168,17 @@ final class PlaylistStore: ObservableObject {
         return commit(candidate, message: message)
     }
 
+    private func persist(_ lists: [Playlist]) throws {
+        let portable = lists.map { list in
+            var stored = list
+            stored.itemPaths = list.itemPaths.map(paths.stored)
+            return stored
+        }
+        let data = try JSONEncoder().encode(Archive(portable))
+        try AppStorageLocation.ensureDirectory(for: storageURL)
+        try write(data, storageURL)
+    }
+
     private func commit(_ candidate: [Playlist], message: String? = nil, syncQueue: Bool = true) -> Bool {
         statusMessage = nil
         if let readFailure {
@@ -154,9 +187,7 @@ final class PlaylistStore: ObservableObject {
         }
         do {
             if playlists != candidate {
-                let data = try JSONEncoder().encode(candidate)
-                try AppStorageLocation.ensureDirectory(for: storageURL)
-                try write(data, storageURL)
+                try persist(candidate)
                 let previous = playlists
                 playlists = candidate
                 if syncQueue, let player, case .playlist(let id) = player.state.playbackQueue.source,

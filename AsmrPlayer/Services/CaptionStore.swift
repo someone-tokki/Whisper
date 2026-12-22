@@ -128,9 +128,23 @@ struct CaptionPreferences: Codable, Sendable {
 
     // Resolve each requested language independently. Missing files cannot rewrite the
     // request for the next track, and equally plausible translators require a choice.
-    func selection(media: URL, catalog: CaptionCatalog, global: SubtitleLanguage) -> [URL] {
+    func selection(media: URL, catalog: CaptionCatalog, global: SubtitleLanguage,
+                   loadCues: (URL) -> [SubtitleCue]? = { _ in nil }) -> [URL] {
         if let files = bindings[media.path] {
             return files.prefix(2).map { URL(fileURLWithPath: $0) }
+        }
+        // A single translation can be exported in both formats. Only background
+        // playback loading supplies a reader, so UI lookups never parse files.
+        func unique(_ options: [CaptionSource]) -> URL? {
+            if options.count == 1 { return options[0].url }
+            guard options.count == 2, language(options[0]) == language(options[1]),
+                  let vtt = options.first(where: { $0.url.pathExtension.lowercased() == "vtt" })?.url,
+                  let srt = options.first(where: { $0.url.pathExtension.lowercased() == "srt" })?.url,
+                  vtt.deletingPathExtension() == srt.deletingPathExtension(),
+                  let a = loadCues(vtt), let b = loadCues(srt), a.count == b.count,
+                  zip(a, b).allSatisfy({ $0.start == $1.start && $0.end == $1.end &&
+                      $0.text == $1.text && $0.languages == $1.languages }) else { return nil }
+            return vtt
         }
         let choices = candidates(media, catalog: catalog)
         if !MediaLibrary.isVideo(media), let work = catalog.workIDs[media], let wishes = works[work] {
@@ -140,7 +154,7 @@ struct CaptionPreferences: Codable, Sendable {
                     !selected.contains(source.url) &&
                     wish.matches(language: language(source), translator: source.translator)
                 }
-                if possible.count == 1 { selected.append(possible[0].url) }
+                if let file = unique(possible) { selected.append(file) }
             }
             return selected
         }
@@ -148,9 +162,9 @@ struct CaptionPreferences: Codable, Sendable {
         let pool = preferred.isEmpty ? choices : preferred
         guard let first = pool.first else { return [] }
         let equivalent = pool.filter { language($0) == language(first) }
-        if equivalent.count > 1 && language(first) != .unknown { return [] }
-        let second = legacySecondary(for: media, primary: first.url)
-        return [first.url, second == first.url ? nil : second].compactMap { $0 }
+        guard let primary = language(first) == .unknown ? first.url : unique(equivalent) else { return [] }
+        let second = legacySecondary(for: media, primary: primary)
+        return [primary, second == primary ? nil : second].compactMap { $0 }
     }
 
     mutating func rebase(_ directory: URL) {

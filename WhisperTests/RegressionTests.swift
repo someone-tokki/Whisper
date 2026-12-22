@@ -1648,6 +1648,7 @@ extension RegressionTests {
             p.seek(to: time)
             XCTAssertEqual(p.activeSecondary.first?.text, text)
             XCTAssertEqual(p.state.activeSubtitle?.text, text == nil ? nil : "J")
+            XCTAssertEqual(p.state.pictureInPictureSubtitle, text.map { "J\n" + $0 })
         }
         p.nudgeSubtitle(0.5)
         XCTAssertEqual(p.secondaryRows.first?.start, 10)
@@ -1663,6 +1664,8 @@ extension RegressionTests {
         XCTAssertEqual(p.captionOptions.second, ja.path)
         p.toggleCaptionVisibility(zh)
         XCTAssertTrue(p.activePrimary.isEmpty)
+        XCTAssertEqual(p.state.pictureInPictureSubtitle, "J")
+        XCTAssertNil(p.state.activeSubtitle)
         p.setSecondary(nil)
         XCTAssertNil(p.hiddenCaption)
         XCTAssertEqual(p.activePrimary.first?.text, "甲")
@@ -2171,5 +2174,290 @@ extension RegressionTests {
         XCTAssertEqual(fallback.value.bindings[audio.path],[one.path,shared.path])
         XCTAssertThrowsError(try fallback.save(store.value))
         XCTAssertEqual(try Data(contentsOf:file),invalid)
+    }
+}
+
+extension RegressionTests {
+    func testPortableRecordsAndPendingMoveAfterContainerChange() throws {
+        let support = try directory()
+        let old = try directory().appendingPathComponent("Documents", isDirectory: true)
+        let new = try directory().appendingPathComponent("Documents", isDirectory: true)
+        try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)
+        let track = try silence(old, "01 夜雨")
+        let moved = old.appendingPathComponent("02 夜雨.wav")
+        let store = PlaybackProgressStore(directory: support, root: old)
+        store.save(position: 6, duration: 12, for: track)
+        try store.persistNow()
+        let lists = PlaylistStore(directory: support, root: old)
+        let list = try XCTUnwrap(lists.createPlaylist(name: "Night", note: ""))
+        XCTAssertTrue(lists.addMedia(to: list.id, urls: [track]))
+        let journal = support.appendingPathComponent("pending-library-change.plist")
+        try LibraryPaths(root: old).journalData(LibraryChange(track, movingTo: moved)).write(to: journal)
+        for file in [journal, support.appendingPathComponent("playlists.json"), support.appendingPathComponent("playback-progress.plist")] {
+            XCTAssertNil(try Data(contentsOf: file).range(of: Data(old.path.utf8)))
+        }
+        try FileManager.default.moveItem(at: track, to: moved)
+        try FileManager.default.moveItem(at: old, to: new)
+        let progress = PlaybackProgressStore(directory: support, root: new)
+        let playlists = PlaylistStore(directory: support, root: new)
+        let player = PlayerViewModel(settings: settings, progressStore: progress)
+        let lib = LibraryViewModel(root: new, support: support, progress: progress, playlists: playlists, player: player)
+        XCTAssertFalse(lib.hasPendingChange)
+        let expected = new.appendingPathComponent(moved.lastPathComponent)
+        XCTAssertEqual(playlists.playbackQueue(for: list.id)?.items, [expected])
+        XCTAssertEqual(PlaybackProgressStore(directory: support, root: new).record(for: expected)?.position, 6)
+        XCTAssertEqual(PlaylistStore(directory: support, root: new).playlist(id: list.id)?.itemPaths, [expected.path])
+    }
+
+    func testLegacyProgressAndPlaylistsMigrateOnceWithoutGuessing() throws {
+        let support = try directory(), root = try directory()
+        let audio = try silence(root, "夜雨")
+        let oldRoot = "/var/mobile/Containers/Data/Application/\(UUID().uuidString)/Documents"
+        let old = oldRoot + "/夜雨.wav"
+        let external = "/external/Documents/夜雨.wav"
+        let collision = root.appendingPathComponent("collision.wav").path
+        let previous = oldRoot + "/collision.wav"
+        let list = Playlist(name: "Saved", note: "", itemPaths: [old, external])
+        let oldLists = try JSONEncoder().encode([list])
+        try oldLists.write(to: support.appendingPathComponent("playlists.json"))
+        let first = PlaybackProgressRecord(position: 3, duration: 12, updatedAt: Date(), completed: false)
+        let second = PlaybackProgressRecord(position: 7, duration: 12, updatedAt: Date(), completed: false)
+        let oldProgress = try PropertyListEncoder().encode([old: first, collision: second, previous: first, external: second])
+        try oldProgress.write(to: support.appendingPathComponent("playback-progress.plist"))
+        for _ in 0..<2 {
+            let store = PlaybackProgressStore(directory: support, root: root)
+            let playlists = PlaylistStore(directory: support, root: root)
+            XCTAssertEqual(store.record(for: audio)?.position, 3)
+            XCTAssertEqual(store.records[collision]?.position, 7)
+            XCTAssertEqual(store.records[previous]?.position, 3)
+            XCTAssertEqual(store.records[external]?.position, 7)
+            XCTAssertEqual(playlists.playlist(id: list.id)?.itemPaths, [audio.path, external])
+            XCTAssertEqual(playlists.playbackQueue(for: list.id)?.items, [audio])
+        }
+        let backups = try FileManager.default.contentsOfDirectory(at: support, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension.hasPrefix("legacy-") }
+        XCTAssertEqual(try Set(backups.map { try Data(contentsOf: $0) }), [oldLists, oldProgress])
+        XCTAssertEqual(backups.count, 2)
+        let journal = support.appendingPathComponent("legacy-journal.plist")
+        let change = LibraryChange(URL(fileURLWithPath: old), movingTo: URL(fileURLWithPath: previous))
+        try PropertyListEncoder().encode(change).write(to: journal)
+        let restored = try LibraryPaths(root: root).journalChange(journal)
+        XCTAssertEqual(restored.source, audio.path)
+        XCTAssertEqual(restored.destination, collision)
+        XCTAssertThrowsError(try LibraryPaths(root: root).expanded("../outside.wav"))
+    }
+
+    func testDamagedProgressPreservesOriginalAndAllowsMoves() throws {
+        let root = try directory(), support = try directory()
+        let source = try directory(in: root), dest = try directory(in: root)
+        let audio = try silence(source, "Rain")
+        let file = support.appendingPathComponent("playback-progress.plist")
+        let bad = Data("broken".utf8)
+        try bad.write(to: file)
+        let store = PlaybackProgressStore(directory: support, root: root)
+        let p = PlayerViewModel(settings: settings, progressStore: store)
+        XCTAssertNotNil(p.errorMessage)
+        let copy = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: support, includingPropertiesForKeys: nil)
+            .first { $0.pathExtension.hasPrefix("corrupt-") })
+        XCTAssertEqual(try Data(contentsOf: copy), bad)
+        let lib = LibraryViewModel(root: root, support: support, progress: store, playlists: playlists, player: p)
+        store.save(position: 4, duration: 12, for: audio)
+        lib.enterFolder(url: source)
+        lib.beginSelection(with: try XCTUnwrap(lib.items.first))
+        lib.cutSelection()
+        lib.enterFolder(url: dest)
+        lib.pasteClipboard()
+        XCTAssertNil(lib.errorMessage)
+        let moved = dest.appendingPathComponent(audio.lastPathComponent)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: moved.path))
+        let recovered = PlaybackProgressStore(directory: support, root: root)
+        XCTAssertNil(recovered.warning)
+        XCTAssertEqual(recovered.record(for: moved)?.position, 4)
+    }
+
+    func testDeferredWriteFailureRetriesAndFutureVersionStaysReadOnly() async throws {
+        let dir = try directory()
+        let track = try silence(dir, "Rain")
+        let file = dir.appendingPathComponent("playback-progress.plist")
+        let store = PlaybackProgressStore(directory: dir, root: dir)
+        let p = PlayerViewModel(settings: settings, progressStore: store)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        store.save(position: 4, duration: 12, for: track)
+        try await waitUntil { p.errorMessage != nil }
+        try FileManager.default.removeItem(at: file)
+        try store.persistNow()
+        XCTAssertNil(store.warning)
+        XCTAssertEqual(PlaybackProgressStore(directory: dir, root: dir).record(for: track)?.position, 4)
+        let future = try PropertyListEncoder().encode(["version": 100])
+        try future.write(to: file)
+        let unknown = PlaybackProgressStore(directory: dir, root: dir)
+        XCTAssertNotNil(unknown.warning)
+        XCTAssertThrowsError(try unknown.persistNow())
+        XCTAssertEqual(try Data(contentsOf: file), future)
+    }
+}
+
+extension RegressionTests {
+    func testAsmrSubtitleDeliverySamples() async throws {
+        for ext in ["vtt", "srt"] {
+            let dir = try directory()
+            let media = dir.appendingPathComponent("01 Quiet 夜.mp4")
+            try Data().write(to: media)
+            let subtitles = dir.appendingPathComponent("subtitles", isDirectory: true)
+            try FileManager.default.createDirectory(at: subtitles, withIntermediateDirectories: true)
+            let sample = try XCTUnwrap(Bundle(for: RegressionTests.self).url(
+                forResource: "01 Quiet 夜.zh", withExtension: ext, subdirectory: "Fixtures/player"))
+            let file = subtitles.appendingPathComponent(sample.lastPathComponent)
+            try FileManager.default.copyItem(at: sample, to: file)
+            let cues = try SubtitleParser.parse(url: file)
+            XCTAssertEqual(cues.map(\.text), ["晚上好。", "晚安。"])
+            XCTAssertEqual(cues.map(\.start), [0.125, 3723.456])
+            XCTAssertEqual(cues.map(\.end), [1.25, 3724.789])
+            await library.reloadIndex()
+            let catalog = library.captionCatalog
+            XCTAssertEqual(catalog.sources[file]?.language, .chinese)
+            XCTAssertEqual(CaptionPreferences().selection(media: media, catalog: catalog, global: .chinese), [file])
+        }
+    }
+
+    func testMalformedTimestampsAreSkippedWithoutMovingText() throws {
+        let dir = try directory()
+        let file = dir.appendingPathComponent("invalid.vtt")
+        let invalid = ["X:00:01.00", "00:xx:01.00", "00:60:01", "01:60", "00:-1", "00:00.4x",
+                       "00:00.", "00::02", "00:01.2.3", "00:00:00:01", "00:00:01x", "00:01 xyz"]
+        let blocks = invalid.map { "\($0) --> 12:00:00.000\nbad" }.joined(separator: "\n\n")
+        let source = "WEBVTT\n\n00:00.120 --> 00:02.000 align:start\nok\n" + blocks
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        let cues = try SubtitleParser.parse(url: file)
+        XCTAssertEqual(cues.map(\.text), ["ok"])
+        XCTAssertEqual(cues.first?.start, 0.12)
+        let lrc = dir.appendingPathComponent("invalid.lrc")
+        try "[00:65]bad\n[125:09.4]ok".write(to: lrc, atomically: true, encoding: .utf8)
+        XCTAssertEqual(try SubtitleParser.parse(url: lrc).map(\.text), ["ok"])
+    }
+
+    func testASSAndSSAUseEventFormatAndKeepCommas() throws {
+        let dir = try directory()
+        for ext in ["ass", "ssa"] {
+            let file = dir.appendingPathComponent("events." + ext)
+            let source = """
+            [V4+ Styles]
+            Format: Style, Text
+            [Events]
+            Dialogue: 0,0:00:01.10,0:00:02.00,Default,,0,0,0,,default, text
+            Format: Marked, End, TEXT, Start, Name
+            Dialogue: Marked=0,0:00:05.30,{\\i1}one, two\\Nthree,0:00:03.25,A
+            Dialogue: 0,0:00:06.00,broken,xx:00:04.00,B
+            Format: Name, Text
+            Dialogue: X,skip
+            [Fonts]
+            Dialogue: 0,0:00:08.10,0:00:09.00,Default,,0,0,0,,ignored
+            """
+            try source.write(to: file, atomically: true, encoding: .utf8)
+            let cues = try SubtitleParser.parse(url: file)
+            XCTAssertEqual(cues.map(\.text), ["default, text", "one, two\nthree"])
+            XCTAssertEqual(cues.map(\.start), [1.1, 3.25])
+            XCTAssertEqual(cues.map(\.end), [2, 5.3])
+        }
+    }
+}
+
+extension RegressionTests {
+    func testAudioPictureInPictureReusesPixelsOnlyForUnchangedContent() throws {
+        let service = PictureInPictureService()
+        var state = PlayerState()
+        state.isPlaying = true
+        state.pictureInPictureSubtitle = "Good night\n晚安"
+        let first = try XCTUnwrap(service.makeSubtitleSampleBuffer(state: state, time: 2, force: true))
+        XCTAssertNil(service.makeSubtitleSampleBuffer(state: state, time: 2.25, force: false))
+        let repeatFrame = try XCTUnwrap(service.makeSubtitleSampleBuffer(state: state, time: 2.5, force: true))
+        XCTAssertEqual(CMSampleBufferGetPresentationTimeStamp(repeatFrame).seconds, 2.5)
+        let pixels = try XCTUnwrap(CMSampleBufferGetImageBuffer(first))
+        XCTAssertTrue(CMSampleBufferGetImageBuffer(repeatFrame) === pixels)
+        state.pictureInPictureSubtitle = "Good night"
+        let single = try XCTUnwrap(service.makeSubtitleSampleBuffer(state: state, time: 3, force: false))
+        XCTAssertFalse(CMSampleBufferGetImageBuffer(single) === pixels)
+        state.isPlaying = false
+        XCTAssertNotNil(service.makeSubtitleSampleBuffer(state: state, time: 4, force: false))
+        state.pictureInPictureSubtitle = nil
+        XCTAssertNotNil(service.makeSubtitleSampleBuffer(state: state, time: 5, force: false))
+    }
+
+    func testTextClassificationDetectsSameSizeReplacement() async throws {
+        let dir = try directory()
+        let url = dir.appendingPathComponent("text.txt")
+        let time = Date(timeIntervalSince1970: 1_700_000_000)
+        let lyrics = "[00:01]voice"
+        try String(repeating: "a", count: lyrics.utf8.count).write(to: url, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: time], ofItemAtPath: url.path)
+        await library.reloadIndex()
+        let before = library.snapshot
+        let original = try XCTUnwrap(before.items.first { $0.url == url })
+        XCTAssertEqual(original.kind, .document)
+        await library.reloadIndex()
+        let unchanged = try XCTUnwrap(library.snapshot.items.first { $0.url == url })
+        XCTAssertEqual(before.cachedTextFile(unchanged), original)
+        try lyrics.write(to: url, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: time], ofItemAtPath: url.path)
+        XCTAssertTrue(LibrarySnapshot(items: [original], root: dir).hasChanges(start: 0, limit: 1))
+        await library.reloadIndex()
+        let updated = try XCTUnwrap(library.snapshot.items.first { $0.url == url })
+        XCTAssertEqual(updated.fileSize, original.fileSize)
+        XCTAssertEqual(updated.modifiedAt, original.modifiedAt)
+        XCTAssertNil(before.cachedTextFile(updated))
+        XCTAssertEqual(updated.kind, .subtitle)
+        XCTAssertTrue(library.captionCatalog.sources.keys.contains(url))
+    }
+
+    func testVideoMetadataInvalidationDropsRunningAndQueuedWork() async throws {
+        let dir = try directory()
+        let urls = (0..<6).map { dir.appendingPathComponent("preview\($0).mp4") }
+        let store = VideoMetadataStore.shared
+        defer { urls.forEach { store.remove(for: $0) } }
+        for url in urls {
+            try Data().write(to: url)
+            store.loadIfNeeded(for: url)
+            store.loadIfNeeded(for: url)
+        }
+        store.remove(for: urls[0])
+        store.remove(for: urls[2])
+        try await waitUntil { [1, 3, 4, 5].allSatisfy { store.metadata(for: urls[$0]) != nil } }
+        XCTAssertNil(store.metadata(for: urls[0]))
+        XCTAssertNil(store.metadata(for: urls[2]))
+        store.loadIfNeeded(for: urls[2])
+        try await waitUntil { store.metadata(for: urls[2]) != nil }
+    }
+}
+
+extension RegressionTests {
+    func testDualFormatExportOnlyCollapsesIdenticalTranslations() async throws {
+        let dir = try directory()
+        let media = try silence(dir, "01 Quiet 夜")
+        let vtt = dir.appendingPathComponent("01 Quiet 夜.zh.vtt")
+        let srt = dir.appendingPathComponent("01 Quiet 夜.zh.srt")
+        for file in [vtt, srt] {
+            let sample = try XCTUnwrap(Bundle(for: RegressionTests.self).url(
+                forResource: "01 Quiet 夜.zh", withExtension: file.pathExtension, subdirectory: "Fixtures/player"))
+            try FileManager.default.copyItem(at: sample, to: file)
+        }
+        await library.reloadIndex()
+        let p = libraryPlayer
+        p.openMedia(url: media)
+        await library.waitForCaptions()
+        XCTAssertEqual(p.state.subtitleURL, vtt)
+        XCTAssertNil(p.secondaryURL)
+        let script = try String(contentsOf: srt, encoding: .utf8)
+        for changed in [script.replacingOccurrences(of: "晚安。", with: "再见。"),
+                        script.replacingOccurrences(of: "00,125", with: "00,250")] {
+            try changed.write(to: srt, atomically: true, encoding: .utf8)
+            await library.reloadIndex()
+            p.openMedia(url: media)
+            await library.waitForCaptions()
+            XCTAssertNil(p.state.subtitleURL)
+        }
+        library.importSubtitle(from: srt, player: p)
+        p.openMedia(url: media)
+        await library.waitForCaptions()
+        XCTAssertEqual(p.state.subtitleURL, srt)
     }
 }

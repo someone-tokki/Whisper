@@ -94,6 +94,9 @@ final class PlayerViewModel: ObservableObject {
         self.progressStore = progressStore
         self.settings = settings
         pictureInPicture.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &settingsObservers)
+        progressStore.$warning.compactMap { $0 }.sink { [weak self] message in
+            self?.errorMessage = message
+        }.store(in: &settingsObservers)
         artworkCache.countLimit = 12
         sample.allowsExternalPlayback = false
         state.subtitlesEnabled = settings.subtitlesEnabled
@@ -990,8 +993,13 @@ final class PlayerViewModel: ObservableObject {
         let now = state.currentTime
         let first = state.subtitlesEnabled ? subtitleCursor.active(at: now, in: primaryRows) : []
         let second = state.subtitlesEnabled ? secondaryCursor.active(at: now, in: secondaryRows) : []
-        if activePrimary != first { activePrimary = first }
-        if activeSecondary != second { activeSecondary = second }
+        let primaryChanged = activePrimary != first, secondaryChanged = activeSecondary != second
+        if primaryChanged || secondaryChanged {
+            let visible = (first + second).map(\.text).joined(separator: "\n")
+            state.pictureInPictureSubtitle = visible.isEmpty ? nil : visible
+            if primaryChanged { activePrimary = first }
+            if secondaryChanged { activeSecondary = second }
+        }
         if state.activeSubtitle != first.first { state.activeSubtitle = first.first }
         if state.subtitlesEnabled { speakActiveSubtitleIfNeeded() }
         else if lastSpokenSubtitleID != nil { stopSubtitleSpeech() }

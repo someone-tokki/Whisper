@@ -15,23 +15,66 @@ struct PlaybackProgressRecord: Codable, Sendable {
 @MainActor
 final class PlaybackProgressStore: ObservableObject {
     static let shared = PlaybackProgressStore()
-    @Published private(set) var records: [String: PlaybackProgressRecord]
+    private typealias Records = [String: PlaybackProgressRecord]
+    private typealias Archive = LibraryArchive<Records>
+    @Published private(set) var records: [String: PlaybackProgressRecord] = [:]
+    @Published private(set) var warning: String?
     private let fileURL: URL
+    private let paths: LibraryPaths
     private let writer = DispatchQueue(label: "Whisper.playbackProgress", qos: .utility)
     private var persistTask: Task<Void, Never>?
-    private let readError: Error?
+    private var readError: Error?
     private var dirty = false
+    private var revision = 0
+    private var submission = 0
+    private var reportedFailure = false
 
-    init(directory: URL = AppStorageLocation.applicationSupportDirectory) {
+    init(directory: URL = AppStorageLocation.applicationSupportDirectory, root: URL = .documentsDirectory) {
         fileURL = directory.appendingPathComponent("playback-progress.plist")
+        paths = LibraryPaths(root: root)
         do {
             let data = try Data(contentsOf: fileURL)
-            records = try PropertyListDecoder().decode([String: PlaybackProgressRecord].self, from: data)
-            readError = nil
+            let decoder = PropertyListDecoder()
+            let legacy: Bool
+            do {
+                if let header = try? decoder.decode(Archive.Header.self, from: data) {
+                    try header.check()
+                    let saved = try decoder.decode(Archive.self, from: data)
+                    records = try Self.remap(saved.value, using: paths.expanded)
+                    legacy = false
+                } else {
+                    let saved = try decoder.decode(Records.self, from: data)
+                    let mapping = paths.legacyMapping(Array(saved.keys), support: directory)
+                    records = try Self.remap(saved) { mapping[$0] ?? $0 }
+                    legacy = true
+                }
+            } catch is DecodingError {
+                // Only a decoding failure is recoverable this way. A locked file,
+                // unknown version or failed backup must never be overwritten.
+                try LibraryPaths.backup(fileURL, reason: "corrupt")
+                try Self.persist([:], to: fileURL, paths: paths)
+                warning = L10n.string("播放进度文件已损坏。已备份原文件，新进度将重新记录。")
+                return
+            }
+            if legacy {
+                try LibraryPaths.backup(fileURL, reason: "legacy")
+                try Self.persist(records, to: fileURL, paths: paths)
+            }
         } catch {
-            records = [:]
-            readError = (error as? CocoaError)?.code == .fileReadNoSuchFile ? nil : error
+            if (error as? CocoaError)?.code != .fileReadNoSuchFile {
+                readError = error
+                warning = L10n.format("无法读取播放进度：%@", error.localizedDescription)
+            }
         }
+    }
+
+    private nonisolated static func remap(_ records: Records, using transform: (String) throws -> String) throws -> Records {
+        var result = Records(minimumCapacity: records.count)
+        for (key, record) in records {
+            let path = try transform(key)
+            guard result.updateValue(record, forKey: path) == nil else { throw CocoaError(.fileReadCorruptFile) }
+        }
+        return result
     }
 
     func record(for url: URL) -> PlaybackProgressRecord? {
@@ -42,6 +85,7 @@ final class PlaybackProgressStore: ObservableObject {
         guard duration.isFinite, duration > 0, position.isFinite else { return }
         let position = min(max(position, 0), duration)
         dirty = true
+        revision &+= 1
         records[url.standardizedFileURL.path] = PlaybackProgressRecord(
             position: position, duration: duration, updatedAt: Date(), completed: completed
         )
@@ -49,8 +93,27 @@ final class PlaybackProgressStore: ObservableObject {
         persistTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.2))
             guard !Task.isCancelled, let self, self.readError == nil else { return }
-            self.writer.async { [records = self.records, fileURL = self.fileURL] in
-                try? Self.persist(records, to: fileURL)
+            self.submitSnapshot()
+        }
+    }
+
+    private func submitSnapshot() {
+        submission &+= 1
+        let ticket = submission, savedRevision = revision
+        writer.async { [weak self, records, fileURL, paths] in
+            let result = Result { try Self.persist(records, to: fileURL, paths: paths) }
+            Task { @MainActor [weak self] in
+                guard let self, ticket == self.submission else { return }
+                switch result {
+                case .success:
+                    if self.revision == savedRevision { self.dirty = false }
+                    self.clearWriteFailure()
+                case .failure(let error):
+                    if !self.reportedFailure {
+                        self.reportedFailure = true
+                        self.warning = L10n.format("无法保存播放进度：%@", error.localizedDescription)
+                    }
+                }
             }
         }
     }
@@ -77,12 +140,21 @@ final class PlaybackProgressStore: ObservableObject {
         persistTask = nil
         if let readError { throw readError }
         guard dirty else { return }
-        try writer.sync { try Self.persist(records, to: fileURL) }
+        submission &+= 1
+        try writer.sync { try Self.persist(records, to: fileURL, paths: paths) }
         dirty = false
+        clearWriteFailure()
     }
 
-    private nonisolated static func persist(_ snapshot: [String: PlaybackProgressRecord], to fileURL: URL) throws {
-        let data = try PropertyListEncoder().encode(snapshot)
+    private func clearWriteFailure() {
+        guard reportedFailure else { return }
+        reportedFailure = false
+        warning = nil
+    }
+
+    private nonisolated static func persist(_ snapshot: Records, to fileURL: URL, paths: LibraryPaths) throws {
+        let portable = try remap(snapshot, using: paths.stored)
+        let data = try PropertyListEncoder().encode(Archive(portable))
         try AppStorageLocation.ensureDirectory(for: fileURL)
         try data.write(to: fileURL, options: .atomic)
     }

@@ -17,3 +17,7 @@ Package.resolved
 
 # Logs
 *.log
+
+# Per-machine signing and Xcode Cloud metadata
+/Local.xcconfig
+/AsmrPlayer.xcodeproj/xcshareddata/xcodecloud/
