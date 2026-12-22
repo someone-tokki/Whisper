@@ -200,6 +200,10 @@ final class LibraryViewModel: ObservableObject {
     }
 
     func importSubtitle(from url: URL, player: PlayerViewModel, remember: Bool = true) {
+        if player.state.isVideo && remember {
+            chooseCaption(url, secondary: false)
+            return
+        }
         conflictingSubtitle = nil
         if player.openSubtitle(url: url), let mediaURL = player.state.sourceURL {
             cancelCaptionLoad()
@@ -784,10 +788,12 @@ final class LibraryViewModel: ObservableObject {
         }
     }
 
-    func chooseCaption(_ file: URL, secondary: Bool, sessionOffset: Double? = nil) {
+    func chooseCaption(_ file: URL, secondary: Bool, sessionOffset: Double? = nil,
+                       onError: ((String) -> Void)? = nil) {
         guard let player, let media = player.state.sourceURL, let token = player.activeDurationToken else { return }
         if secondary && (player.state.subtitleURL == nil || file == player.state.subtitleURL) {
-            player.errorMessage = L10n.string("请另选有时间码的字幕")
+            let message = L10n.string("请另选有时间码的字幕")
+            if let onError { onError(message) } else { player.errorMessage = message }
             return
         }
         cancelCaptionLoad()
@@ -798,7 +804,8 @@ final class LibraryViewModel: ObservableObject {
             }.value
             guard !Task.isCancelled, let self, let player, player.activeDurationToken == token else { return }
             guard let rows else {
-                self.errorMessage = L10n.string("请另选有时间码的字幕")
+                let message = L10n.string("请另选有时间码的字幕")
+                if let onError { onError(message) } else { self.errorMessage = message }
                 return
             }
             if !player.state.subtitlesEnabled && sessionOffset == nil { player.setSubtitlesEnabled(true) }

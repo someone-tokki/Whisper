@@ -1,55 +1,48 @@
 import SwiftUI
 
 struct SubtitleOverlayView: View {
-    enum Style {
-        case panel
-        case floating
-    }
-
     @EnvironmentObject private var settings: AppSettings
-
-    let cue: SubtitleCue?
-    var style: Style = .panel
+    let primary: [SubtitleCue]
+    let secondary: [SubtitleCue]
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(backgroundColor)
-
-            Text(cue?.text ?? " ")
-                .font(subtitleFont)
-                .foregroundStyle(.white)
-                .multilineTextAlignment(.center)
-                .lineLimit(3)
-                .minimumScaleFactor(0.72)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .shadow(color: settings.subtitleShadowEnabled ? .black.opacity(0.72) : .clear, radius: 3, x: 0, y: 1)
-                .shadow(color: settings.subtitleOutlineEnabled ? .black.opacity(0.65) : .clear, radius: 1, x: 0, y: 0)
+        VStack(spacing: 4) {
+            if !primary.isEmpty {
+                lines(primary, secondary: false)
+            }
+            if !secondary.isEmpty {
+                lines(secondary, secondary: true)
+            }
         }
-        .frame(minHeight: 58)
-        .fixedSize(horizontal: false, vertical: style == .floating)
-        .accessibilityLabel(cue?.text ?? "无字幕")
+        .multilineTextAlignment(.center)
+        .lineLimit(3)
+        .minimumScaleFactor(0.72)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
-    private var backgroundColor: Color {
-        switch style {
-        case .panel:
-            Color.black.opacity(0.72)
-        case .floating:
-            Color.black.opacity(0.58)
-        }
+    private func lines(_ cues: [SubtitleCue], secondary: Bool) -> some View {
+        Text(verbatim: cues.map(\.text).joined(separator: "\n"))
+            .font(subtitleFont(secondary: secondary))
+            .foregroundStyle(.white.opacity(secondary ? 0.9 : 1))
+            .shadow(color: settings.subtitleShadowEnabled ? .black.opacity(0.72) : .clear, radius: 3, x: 0, y: 1)
+            .shadow(color: settings.subtitleOutlineEnabled ? .black.opacity(0.65) : .clear, radius: 1, x: 0, y: 0)
+            .accessibilityIdentifier(secondary ? "video.subtitle.secondary" : "video.subtitle.primary")
     }
 
-    private var subtitleFont: Font {
+    private func subtitleFont(secondary: Bool) -> Font {
         let weight: Font.Weight = settings.subtitleFontStyle == .bold ? .bold : .medium
+        let style: Font.TextStyle = secondary ? .subheadline : .body
         switch settings.subtitleFont {
         case .system:
-            return .body.weight(weight)
+            return .system(style, weight: weight)
         case .rounded:
-            return .system(.body, design: .rounded).weight(weight)
+            return .system(style, design: .rounded, weight: weight)
         case .pingFang, .helveticaNeue, .avenirNext, .notoSans:
-            return .custom(settings.subtitleFont.fontName ?? "HelveticaNeue", size: 17).weight(weight)
+            return .custom(settings.subtitleFont.fontName ?? "HelveticaNeue", size: secondary ? 15 : 17, relativeTo: style)
+                .weight(weight)
         }
     }
 }

@@ -24,7 +24,7 @@ struct MiniPlayerView: View {
                             .lineLimit(1)
                             .animation(.easeInOut(duration: 0.18), value: style)
                         if style == .wide {
-                            Text(settings.privateDisplay ? "" : (player.state.activeSubtitle?.text ?? player.statusMessage ?? subtitleStatus))
+                            Text(settings.privateDisplay ? "" : (player.currentLine?.text ?? player.statusMessage ?? subtitleStatus))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)

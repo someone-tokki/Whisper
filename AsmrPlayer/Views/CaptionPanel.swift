@@ -6,6 +6,7 @@ struct CaptionPanel: View {
     @Environment(\.dismiss) private var dismiss
     @State private var mode = 0
     @State private var choosing: Slot?
+    @State private var selectionError: String?
     private var missing: [String] {
         guard let media = player.state.sourceURL else { return [] }
         let prefs = library.captionPreferences
@@ -21,14 +22,28 @@ struct CaptionPanel: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    Picker("字幕", selection: Binding(get: { mode }, set: selectMode)) {
-                        Text("关闭").tag(0)
-                        Text("单语").tag(1)
-                        Text("双语").tag(2)
-                    }.pickerStyle(.segmented)
+                if player.state.isVideo && selectedCount == 0 {
+                    Section {
+                        Button { choosing = .primary } label: {
+                            Label("加载字幕文件", systemImage: "folder")
+                        }
+                        .accessibilityIdentifier("captions.load")
+                    } footer: {
+                        if !pinned { Text("将字幕和视频放在同一文件夹，使用相同的文件名即可自动匹配。") }
+                    }
+                } else {
+                    Section {
+                        Picker("字幕", selection: Binding(get: { displayMode }, set: selectMode)) {
+                            Text("关闭").tag(0)
+                            Text("单语").tag(1)
+                            Text("双语").tag(2)
+                        }.pickerStyle(.segmented)
+                    }
                 }
-                if !pinned && !pendingLanguages.isEmpty {
+                if let selectionError {
+                    Text(selectionError).font(.callout).foregroundStyle(.red)
+                }
+                if !player.state.isVideo && !pinned && !pendingLanguages.isEmpty {
                     Section {
                         ForEach(pendingLanguages) { language in
                             Button {
@@ -51,9 +66,9 @@ struct CaptionPanel: View {
                         Button("重新选择字幕") { choosing = player.state.subtitleURL == nil ? .primary : .secondary }
                     }
                 }
-                if mode > 0 {
+                if displayMode > 0 {
                     track(.primary, file: player.state.subtitleURL)
-                    if mode == 2 {
+                    if displayMode == 2 {
                         if player.secondaryURL != nil {
                             Button { player.swapCaptions() } label: {
                                 Label("交换主副字幕", systemImage: "arrow.up.arrow.down")
@@ -62,20 +77,12 @@ struct CaptionPanel: View {
                         track(.secondary, file: player.secondaryURL)
                     }
                 }
-                Section {
-                    Button("将字幕语言应用到本作品") { library.applyCaptionsToWork() }
-                        .accessibilityIdentifier("captions.apply")
-                        .disabled(mode != selectedCount || workID == nil || (mode == 0 && !pinned))
-                    Button("恢复跟随作品") { library.followWorkCaptions() }
-                        .disabled(!pinned)
-                } footer: {
-                    if player.settings.noHistory { Text("无痕收听期间仅本次生效") }
-                    else if pinned { Text("仅为本音轨指定") }
-                    else if let id = workID, let choices = library.captionPreferences.works[id] {
-                        Text(choices.isEmpty ? L10n.string("关闭") : choices.map { $0.language.title }.joined(separator: " + "))
-                    } else { Text("根据首选字幕语言自动选择") }
+                if player.state.isVideo {
+                    videoPreferences
+                } else {
+                    workPreferences
                 }
-                if mode > 0 {
+                if !player.state.isVideo && mode > 0 {
                     Section("听读字号") {
                         Stepper(value: $settings.primarySize, in: 0.8...1.8, step: 0.1) {
                             Text(L10n.string("主字幕") + "  " + settings.primarySize.formatted(.percent.precision(.fractionLength(0))))
@@ -100,8 +107,53 @@ struct CaptionPanel: View {
             }
             .onChange(of: player.secondaryURL) { _, _ in mode = selectedCount }
             .sheet(item: $choosing) { slot in
-                CaptionChoices(secondary: slot == .secondary)
+                if player.state.isVideo {
+                    SubtitlePickerView(startDirectory: library.defaultSubtitleDirectory(for: player.state.sourceURL),
+                                       excluding: slot == .secondary ? player.state.subtitleURL : nil) { item in
+                        choosing = nil
+                        selectionError = nil
+                        library.chooseCaption(item.url, secondary: slot == .secondary) { selectionError = $0 }
+                    }
+                } else {
+                    CaptionChoices(secondary: slot == .secondary)
+                }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var videoPreferences: some View {
+        let files = [player.state.subtitleURL, player.secondaryURL].compactMap { $0 }
+        let temporary = files.contains(where: library.isTemporaryCaption)
+        if pinned || temporary {
+            Section {
+                Button("恢复自动匹配") {
+                    selectionError = nil
+                    if !player.state.subtitlesEnabled { player.setSubtitlesEnabled(true) }
+                    library.followWorkCaptions()
+                }
+                .accessibilityIdentifier("captions.auto")
+            } footer: {
+                if settings.noHistory { Text("无痕收听期间仅本次生效") }
+                else if temporary { Text("跨作品字幕仅本次使用") }
+                else { Text("仅为本视频指定") }
+            }
+        }
+    }
+
+    private var workPreferences: some View {
+        Section {
+            Button("将字幕语言应用到本作品") { library.applyCaptionsToWork() }
+                .accessibilityIdentifier("captions.apply")
+                .disabled(mode != selectedCount || workID == nil || (mode == 0 && !pinned))
+            Button("恢复跟随作品") { library.followWorkCaptions() }
+                .disabled(!pinned)
+        } footer: {
+            if player.settings.noHistory { Text("无痕收听期间仅本次生效") }
+            else if pinned { Text("仅为本音轨指定") }
+            else if let id = workID, let choices = library.captionPreferences.works[id] {
+                Text(choices.isEmpty ? L10n.string("关闭") : choices.map { $0.language.title }.joined(separator: " + "))
+            } else { Text("根据首选字幕语言自动选择") }
         }
     }
 
@@ -122,8 +174,13 @@ struct CaptionPanel: View {
         return library.captionPreferences.bindings[file.path] != nil
     }
     private var selectedCount: Int { player.state.subtitleURL == nil ? 0 : player.secondaryURL == nil ? 1 : 2 }
+    private var displayMode: Int {
+        guard player.state.isVideo else { return mode }
+        return player.state.subtitlesEnabled ? selectedCount : 0
+    }
 
     private func selectMode(_ value: Int) {
+        selectionError = nil
         mode = value
         if value == 0 { library.disableTrackCaptions(); return }
         if !player.state.subtitlesEnabled { player.setSubtitlesEnabled(true) }

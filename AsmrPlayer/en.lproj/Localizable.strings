@@ -318,6 +318,9 @@
 "混合语言" = "Multiple languages";
 "未标明语言" = "Unspecified";
 "字幕与语言" = "Subtitle languages";
+"将字幕和视频放在同一文件夹，使用相同的文件名即可自动匹配。" = "For automatic matching, put the subtitle file next to the video and give them the same name.";
+"恢复自动匹配" = "Restore automatic matching";
+"仅为本视频指定" = "This selection applies only to this video.";
 "单语" = "Single";
 "双语" = "Dual";
 "主字幕" = "Primary subtitles";

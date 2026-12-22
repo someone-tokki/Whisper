@@ -1661,6 +1661,34 @@ extension RegressionTests {
         XCTAssertFalse(p.state.isPlaying)
         p.setSecondary(ja.deletingLastPathComponent().appendingPathComponent("Missing.srt"))
         XCTAssertEqual(p.captionOptions.second, ja.path)
+        p.toggleCaptionVisibility(zh)
+        XCTAssertTrue(p.activePrimary.isEmpty)
+        p.setSecondary(nil)
+        XCTAssertNil(p.hiddenCaption)
+        XCTAssertEqual(p.activePrimary.first?.text, "甲")
+    }
+
+    func testVideoCaptionsStayIndependentOfAudioLanguagePreferences() async throws {
+        let dir = try directory()
+        let video = dir.appendingPathComponent("Night.mp4")
+        try Data().write(to: video)
+        let audio = try silence(dir, "Night")
+        let zh = try script(dir, "Night.zh.srt")
+        let ja = try script(dir, "Night.ja.srt")
+        await library.reloadIndex()
+        let catalog = library.captionCatalog
+        let work = try XCTUnwrap(catalog.workIDs[audio])
+        XCTAssertEqual(catalog.workIDs[video], work)
+        var prefs = CaptionPreferences()
+        prefs.works[work] = [CaptionChoice(language: .japanese)]
+        XCTAssertEqual(prefs.selection(media: video, catalog: catalog, global: .chinese), [zh])
+        prefs.bindings[video.path] = [zh.path, ja.path]
+        XCTAssertEqual(prefs.selection(media: video, catalog: catalog, global: .chinese), [zh, ja])
+        prefs.bindings[video.path] = []
+        XCTAssertTrue(prefs.selection(media: video, catalog: catalog, global: .chinese).isEmpty)
+        prefs.followWork(video)
+        XCTAssertEqual(prefs.selection(media: video, catalog: catalog, global: .chinese), [zh])
+        XCTAssertEqual(prefs.selection(media: audio, catalog: catalog, global: .chinese), [ja])
     }
 }
 

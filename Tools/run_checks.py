@@ -88,7 +88,8 @@ extension LibraryViewModel {
         for key in ["audio.primarySize","audio.secondarySize","audio.reading","audio.privateDisplay","audio.noHistory","audio.libraryLock","audio.fadeSeconds"] {
             UserDefaults.standard.removeObject(forKey: key)
         }
-        for fixture in ["RJ990001 Night", "RJ990002 Rain", "Readme.txt", "Silence.zh.srt"] {
+        for fixture in ["RJ990001 Night", "RJ990002 Rain", "Readme.txt", "Silence.zh.srt",
+                        "Sample.en.srt", "Translation.zh.srt", "Dialogue.ja.vtt"] {
             try? FileManager.default.removeItem(at: dir.appendingPathComponent(fixture))
         }
         let silence = Data(base64Encoded: "WAV_HEADER")! + Data(repeating: 128, count: 480000)
@@ -118,7 +119,14 @@ extension LibraryViewModel {
             }
         }
         try! Data(base64Encoded: "PAYLOAD")!.write(to: dir.appendingPathComponent("Sample.mp4"))
-        try! "1\n00:00:00,000 --> 00:01:59,000\nCaption\n".write(to: dir.appendingPathComponent("Sample.en.srt"), atomically: true, encoding: .utf8)
+        let manualVideo = CommandLine.arguments.contains("--manual-video")
+        UserDefaults.standard.set(!manualVideo, forKey: "settings.subtitlesEnabled")
+        if manualVideo {
+            try! "1\n00:00:00,000 --> 00:00:45,000\n晚安\n".write(to: dir.appendingPathComponent("Translation.zh.srt"), atomically: true, encoding: .utf8)
+            try! "WEBVTT\n\n00:00:00.000 --> 00:01:59.000\nおやすみ\n".write(to: dir.appendingPathComponent("Dialogue.ja.vtt"), atomically: true, encoding: .utf8)
+        } else {
+            try! "1\n00:00:00,000 --> 00:01:59,000\nCaption\n".write(to: dir.appendingPathComponent("Sample.en.srt"), atomically: true, encoding: .utf8)
+        }
         UserDefaults.standard.set(false, forKey: "works.start")
         UserDefaults.standard.removeObject(forKey: "settings.searchFilters")
         if CommandLine.arguments.contains("--works") {

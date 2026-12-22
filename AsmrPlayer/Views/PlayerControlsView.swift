@@ -711,10 +711,12 @@ struct SubtitlePickerView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var library: LibraryViewModel
     @State private var directory: URL
+    let excluding: URL?
     let select: (LibraryItem) -> Void
 
-    init(startDirectory: URL?, select: @escaping (LibraryItem) -> Void) {
+    init(startDirectory: URL?, excluding: URL? = nil, select: @escaping (LibraryItem) -> Void) {
         _directory = State(initialValue: startDirectory ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0])
+        self.excluding = excluding
         self.select = select
     }
 
@@ -739,6 +741,7 @@ struct SubtitlePickerView: View {
                             } label: {
                                 SubtitleBrowserRow(item: item)
                             }
+                            .disabled(item.url == excluding)
                         }
                     }
                 }

@@ -29,6 +29,7 @@ private struct FullscreenVideoPlayerView: View {
     @State private var showControls = true
     @State private var showMoreControls = false
     @State private var showSubtitleTools = false
+    @State private var showCaptionPanel = false
     @State private var showSubtitlePicker = false
     @State private var isInterfaceLocked = false
     @State private var hideControlsTask: Task<Void, Never>?
@@ -73,7 +74,7 @@ private struct FullscreenVideoPlayerView: View {
                 .animation(nil, value: isInterfaceLocked)
                 .animation(nil, value: lockedControlsVisible)
 
-                if !isInterfaceLocked && !showSubtitleTools && !showMoreControls {
+                if !isInterfaceLocked && !showSubtitleTools && !showMoreControls && !showCaptionPanel {
                     interactionLayer(in: proxy.size, safeArea: safeArea)
                         .id(player.activeDurationToken)
                         .zIndex(1)
@@ -114,6 +115,8 @@ private struct FullscreenVideoPlayerView: View {
         }
         .onChange(of: player.activeDurationToken) { _, _ in
             cancelGesture()
+            showCaptionPanel = false
+            showSubtitlePicker = false
             showSubtitleTools = false
             scheduleControlsAutoHide()
         }
@@ -134,6 +137,15 @@ private struct FullscreenVideoPlayerView: View {
                 .environmentObject(library)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showCaptionPanel) {
+            CaptionPanel()
+                .presentationDetents(player.state.subtitleURL == nil ? [.medium, .large] : [.large])
+                .presentationDragIndicator(.visible)
+        }
+        .onChange(of: showCaptionPanel) { _, opened in
+            if opened { cancelGesture() }
+            scheduleControlsAutoHide()
         }
         .sheet(isPresented: $showSubtitlePicker) {
             SubtitlePickerView(startDirectory: library.defaultSubtitleDirectory(for: player.state.sourceURL)) { item in
@@ -176,7 +188,7 @@ private struct FullscreenVideoPlayerView: View {
 
     @ViewBuilder
     private func subtitleLayer(size: CGSize, safeArea: EdgeInsets) -> some View {
-        if let cue = player.state.activeSubtitle {
+        if !player.activePrimary.isEmpty || !player.activeSecondary.isEmpty {
             let visible = showControls && !isInterfaceLocked && !showSubtitleTools
             let scale = CGFloat(player.state.subtitleFontScale)
             let top = max(safeArea.top, visible ? topBarHeight : 0)
@@ -185,10 +197,13 @@ private struct FullscreenVideoPlayerView: View {
             let available = max(1, size.height - top - bottom)
             let actualScale = min(scale, available / max(captionHeight, 1))
             let height = captionHeight * actualScale
+            // Leave room for the floating lock button beside long lines in landscape.
+            let margin: CGFloat = visible && size.width > size.height ? 70 : 24
+            let width = max(1, size.width - safeArea.leading - safeArea.trailing - 2 * margin)
             let desired = bottom + 20 + CGFloat(player.state.subtitleVerticalOffset)
             let inset = min(max(bottom, desired), max(bottom, size.height - top - height))
-            SubtitleOverlayView(cue: cue, style: .floating)
-                .frame(width: max(1, size.width - safeArea.leading - safeArea.trailing - 48) / max(1, scale))
+            SubtitleOverlayView(primary: player.activePrimary, secondary: player.activeSecondary)
+                .frame(width: width / max(1, scale))
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { captionHeight = $0 }
                 .scaleEffect(actualScale)
                 .position(x: size.width / 2, y: size.height - inset - height / 2)
@@ -232,7 +247,7 @@ private struct FullscreenVideoPlayerView: View {
     }
 
     private func topBar(safeArea: EdgeInsets, isLandscape: Bool) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 8) {
             overlayButton("xmark", isLandscape: isLandscape, action: close)
                 .accessibilityLabel("关闭视频")
                 .accessibilityIdentifier("video.close")
@@ -243,6 +258,13 @@ private struct FullscreenVideoPlayerView: View {
                 .truncationMode(.middle)
                 .frame(maxWidth: .infinity)
                 .allowsHitTesting(false)
+
+            let hasCaptions = player.state.subtitlesEnabled && player.state.subtitleURL != nil
+            overlayButton(hasCaptions ? "captions.bubble.fill" : "captions.bubble", isLandscape: isLandscape) {
+                showCaptionPanel = true
+            }
+            .accessibilityLabel("字幕与语言")
+            .accessibilityIdentifier("video.captions")
 
             overlayButton(player.state.sleepTimer.isActive ? "moon.fill" : "moon", isLandscape: isLandscape) {
                 showSleepTimer = true
@@ -788,7 +810,7 @@ private struct FullscreenVideoPlayerView: View {
             return
         }
         guard settings.autoHideVideoControls, player.state.isPlaying, showControls,
-              !showMoreControls, !showSubtitleTools, !showSleepTimer else { return }
+              !showMoreControls, !showCaptionPanel, !showSubtitleTools, !showSleepTimer else { return }
         let token = controlsAutoHideToken
         hideControlsTask = Task {
             try? await Task.sleep(for: .seconds(3))
@@ -797,7 +819,7 @@ private struct FullscreenVideoPlayerView: View {
                 guard !Task.isCancelled else { return }
                 guard controlsAutoHideToken == token else { return }
                 guard player.state.isPlaying, !isInterfaceLocked, !showMoreControls,
-                      !showSubtitleTools, !showSleepTimer else { return }
+                      !showCaptionPanel, !showSubtitleTools, !showSleepTimer else { return }
                 withAnimation(.easeInOut(duration: 0.24)) {
                     showControls = false
                 }

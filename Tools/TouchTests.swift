@@ -3,7 +3,8 @@ import XCTest
 @MainActor
 final class TouchTests: XCTestCase {
     private func launch(large: Bool = false, autoHide: Bool = false, works: Bool = false, language: String = "en",
-                        bilingual: Bool = false, legacyChinese: Bool = false, savedSleep: Bool = false) -> XCUIApplication {
+                        bilingual: Bool = false, legacyChinese: Bool = false, savedSleep: Bool = false,
+                        manualVideo: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
@@ -14,6 +15,7 @@ final class TouchTests: XCTestCase {
         if bilingual { app.launchArguments.append("--bilingual") }
         if legacyChinese { app.launchArguments.append("--legacy-chinese") }
         if savedSleep { app.launchArguments.append("--saved-sleep") }
+        if manualVideo { app.launchArguments.append("--manual-video") }
         if autoHide { app.launchArguments.append("--autoHide") }
         if large {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
@@ -116,9 +118,10 @@ final class TouchTests: XCTestCase {
         openVideo(app)
         app.buttons["video.playPause"].tap()
         let time = app.staticTexts["timeline.elapsed"]
-        let caption = app.staticTexts["Caption"].firstMatch
+        let caption = app.staticTexts["video.subtitle.primary"]
         let slider = app.sliders["timeline.slider"]
         XCTAssertTrue(caption.waitForExistence(timeout: 3))
+        XCTAssertEqual(caption.label, "Caption")
         XCTAssertLessThan(caption.frame.maxY, slider.frame.minY)
         func current() throws -> Int {
             let values = time.label.split(separator: ":").compactMap { Int($0) }
@@ -158,13 +161,68 @@ final class TouchTests: XCTestCase {
         XCTAssertTrue(app.frame.contains(caption.frame))
     }
 
+    func testAddVideoSubtitles() {
+        let app = launch(manualVideo: true)
+        openVideo(app)
+        app.buttons["video.playPause"].tap()
+        app.buttons["video.captions"].tap()
+        let load = app.buttons["captions.load"]
+        XCTAssertTrue(load.waitForExistence(timeout: 4))
+        load.tap()
+        let primary = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Translation.zh, SRT'")).firstMatch
+        let secondary = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Dialogue.ja, VTT'")).firstMatch
+        XCTAssertTrue(primary.waitForExistence(timeout: 4))
+        primary.tap()
+        let dual = app.buttons["Dual"].firstMatch
+        XCTAssertTrue(dual.waitForExistence(timeout: 4))
+        dual.tap()
+        XCTAssertTrue(secondary.waitForExistence(timeout: 4))
+        XCTAssertFalse(primary.isEnabled)
+        secondary.tap()
+        XCTAssertTrue(app.buttons["captions.swap"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["captions.apply"].exists)
+        app.buttons["Done"].firstMatch.tap()
+        let zh = app.staticTexts["video.subtitle.primary"]
+        let ja = app.staticTexts["video.subtitle.secondary"]
+        let slider = app.sliders["timeline.slider"]
+        XCTAssertTrue(zh.waitForExistence(timeout: 4))
+        XCTAssertTrue(ja.waitForExistence(timeout: 4))
+        XCTAssertEqual(zh.label, "晚安")
+        XCTAssertEqual(ja.label, "おやすみ")
+        XCTAssertLessThan(zh.frame.maxY, ja.frame.minY)
+        XCTAssertLessThan(ja.frame.maxY, slider.frame.minY)
+        capture("DualVideo")
+        slider.adjust(toNormalizedSliderPosition: 0.65)
+        XCTAssertTrue(zh.waitForNonExistence(timeout: 4))
+        XCTAssertTrue(ja.exists)
+        slider.adjust(toNormalizedSliderPosition: 0.15)
+        XCTAssertTrue(zh.waitForExistence(timeout: 4))
+        app.buttons["video.close"].tap()
+        XCTAssertTrue(app.buttons["video.close"].waitForNonExistence(timeout: 3))
+        app.buttons["Silence"].firstMatch.tap()
+        openVideo(app)
+        app.buttons["video.playPause"].tap()
+        XCTAssertTrue(zh.waitForExistence(timeout: 4))
+        XCTAssertTrue(ja.exists)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(app.buttons["video.captions"].wait(for: \.isHittable, toEqual: true, timeout: 4))
+        XCTAssertLessThan(ja.frame.maxY, slider.frame.minY)
+        capture("DualVideoLandscape")
+        app.buttons["video.captions"].tap()
+        app.buttons["Off"].firstMatch.tap()
+        XCTAssertTrue(load.waitForExistence(timeout: 4))
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(ja.waitForNonExistence(timeout: 4))
+        XCTAssertFalse(zh.exists)
+    }
+
     func testLargeVideoControls() {
         let app = launch(large: true)
         openVideo(app)
         XCUIDevice.shared.orientation = .landscapeLeft
         sleep(1)
         capture("Large")
-        for key in ["video.playPause", "video.close", "video.options", "video.lock"] {
+        for key in ["video.playPause", "video.close", "video.options", "video.captions", "video.lock"] {
             XCTAssertTrue(app.buttons[key].isHittable, key)
         }
         app.buttons["video.playPause"].tap()

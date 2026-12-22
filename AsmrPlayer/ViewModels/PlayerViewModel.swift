@@ -1195,7 +1195,7 @@ extension PlayerViewModel {
 
     func replaceSecondary(_ url: URL?, cues: [SubtitleCue], save: Bool = true) {
         if save { library?.cancelCaptionLoad() }
-        if hiddenCaption == secondaryURL { hiddenCaption = nil }
+        if url == nil || hiddenCaption == secondaryURL { hiddenCaption = nil }
         secondaryCues = cues
         captionOptions.second = url?.path
         if let url, let media = state.sourceURL {
